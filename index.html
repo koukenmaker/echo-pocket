@@ -72,19 +72,18 @@
               Google Drive・OneDrive・pCloud の音声ファイルや ZIP を端末に保存して、オフラインで快適に聞き返せます。
             </p>
             <div class="empty-actions">
-              <button id="emptyImportBtn" class="primary-btn" type="button">
+              <button id="emptyCreateFolderBtn" class="primary-btn" type="button">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+                  <path d="M12 10v6M9 13h6" />
+                </svg>
+                フォルダを作って音声を追加
+              </button>
+              <button id="emptyImportBtn" class="secondary-btn" type="button">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
-                音声ファイルを追加
-              </button>
-              <button id="emptyZipBtn" class="secondary-btn" type="button">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 8v13H3V8" />
-                  <path d="M1 3h22v5H1z" />
-                  <path d="M10 12h4" />
-                </svg>
-                ZIPからまとめて追加
+                音声ファイル・ZIPをすぐ追加
               </button>
               <button id="emptyDemoBtn" class="secondary-btn" type="button">
                 テスト音声で動作を試す
@@ -220,13 +219,23 @@
               </button>
             </div>
 
+            <!-- Direct Inline Speed Control (0.1 increments) -->
+            <div class="speed-stepper-bar" role="group" aria-label="再生速度の調整">
+              <button id="btnSpeedDown" class="speed-step-btn tabular" type="button" aria-label="再生速度を0.1下げる">
+                −0.1
+              </button>
+              <button id="btnSpeedReset" class="speed-reset-btn" type="button" aria-label="再生速度を1.0倍に戻す">
+                <span>再生速度</span>
+                <span id="speedVal" class="speed-readout-val tabular">1.0x</span>
+                <span id="speedResetHint" class="speed-reset-hint" hidden>1.0へ</span>
+              </button>
+              <button id="btnSpeedUp" class="speed-step-btn tabular" type="button" aria-label="再生速度を0.1上げる">
+                +0.1
+              </button>
+            </div>
+
             <!-- Utility Strip -->
             <div class="utility-strip">
-              <button id="btnSpeed" class="util-btn" type="button" aria-label="再生速度">
-                <span id="speedVal" class="util-val tabular">1.0x</span>
-                <span>速度</span>
-              </button>
-
               <button id="btnAB" class="util-btn" type="button" aria-label="A-Bリピート">
                 <span id="abVal" class="util-val">A-B</span>
                 <span>区間</span>
@@ -252,39 +261,60 @@
 
         <!-- ================= LIBRARY VIEW ================= -->
         <section id="viewLibrary" class="view-panel library-panel" aria-label="ライブラリ">
-          <div id="playlistBar" class="playlist-bar" role="tablist" aria-label="プレイリスト一覧"></div>
+          <!-- Directory Breadcrumb Navigation -->
+          <div class="breadcrumb-bar">
+            <button id="btnFolderBack" class="breadcrumb-back" type="button" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+              戻る
+            </button>
+            <nav id="breadcrumbTrail" class="breadcrumb-trail" aria-label="フォルダ階層"></nav>
+          </div>
 
+          <!-- Contextual Directory Actions -->
           <div class="import-actions">
+            <button id="btnCreateFolder" class="secondary-btn" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+                <path d="M12 10v6M9 13h6" />
+              </svg>
+              フォルダ作成
+            </button>
             <button id="btnImportAudio" class="primary-btn" type="button">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
                 <path d="M12 5v14M5 12h14" />
               </svg>
               音声を追加
             </button>
             <button id="btnImportZip" class="secondary-btn" type="button">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 8v13H3V8" />
                 <path d="M1 3h22v5H1z" />
                 <path d="M10 12h4" />
               </svg>
-              ZIP一括追加
+              ZIP追加
             </button>
           </div>
 
-          <div id="playlistHeaderCard" class="playlist-header-card" hidden>
+          <!-- Current Folder Header & Toolbar -->
+          <div id="playlistHeaderCard" class="playlist-header-card">
             <div class="playlist-header-top">
               <div class="playlist-heading-wrap">
-                <h2 id="playlistHeading" class="playlist-heading">プレイリスト</h2>
-                <div id="playlistSubmeta" class="playlist-submeta tabular">0曲</div>
+                <h2 id="playlistHeading" class="playlist-heading">ライブラリ</h2>
+                <div id="playlistSubmeta" class="playlist-submeta tabular">0フォルダ ・ 0曲</div>
               </div>
               <div class="playlist-tools">
-                <button id="btnSortNatural" class="icon-pill-btn" type="button" title="名前順（自然順）に並べ替え">
+                <button id="btnPlayAllNested" class="icon-pill-btn" type="button" hidden>
+                  ▶ 配下を連続再生
+                </button>
+                <button id="btnSortNatural" class="icon-pill-btn" type="button" title="名前順（自然順）に並べ替え" hidden>
                   名前順
                 </button>
-                <button id="btnToggleReorder" class="icon-pill-btn" type="button" aria-pressed="false">
+                <button id="btnToggleReorder" class="icon-pill-btn" type="button" aria-pressed="false" hidden>
                   並替
                 </button>
-                <button id="btnPlaylistMenu" class="icon-circle-btn" type="button" aria-label="プレイリスト設定">
+                <button id="btnPlaylistMenu" class="icon-circle-btn" type="button" aria-label="このフォルダの設定" hidden>
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                     <circle cx="5" cy="12" r="2" />
                     <circle cx="12" cy="12" r="2" />
@@ -299,7 +329,7 @@
                 <circle cx="11" cy="11" r="7" />
                 <path d="m20 20-3.5-3.5" />
               </svg>
-              <input id="trackSearchInput" class="search-input" type="search" placeholder="トラック名で絞り込み..." />
+              <input id="trackSearchInput" class="search-input" type="search" placeholder="このフォルダ内を絞り込み..." />
               <button id="trackSearchClear" class="search-clear" type="button" aria-label="検索をクリア" hidden>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
                   <path d="M18 6 6 18M6 6l12 12" />
@@ -308,12 +338,18 @@
             </div>
           </div>
 
+          <!-- Subfolders List -->
+          <div id="folderSectionLabel" class="list-section-label" hidden>フォルダ</div>
+          <ul id="folderList" class="folder-list"></ul>
+
+          <!-- Direct Audio Tracks List -->
+          <div id="trackSectionLabel" class="list-section-label" hidden>音声ファイル</div>
           <ul id="trackList" class="track-list"></ul>
 
           <div id="libraryEmpty" class="library-empty" hidden>
-            <h3>まだ音声が入っていません</h3>
-            <p>
-              上の「音声を追加」または「ZIP一括追加」から、Google Drive・OneDrive・pCloud 内の英語音声を取り込めます。
+            <h3 id="libraryEmptyTitle">このフォルダは空です</h3>
+            <p id="libraryEmptyDesc">
+              先に<strong>「フォルダ作成」</strong>で教材ごとのフォルダを作り、中を開いて<strong>「音声を追加」</strong>から Google Drive・OneDrive・pCloud の音声をまとめて取り込めます。
             </p>
             <button id="libEmptyDemoBtn" class="secondary-btn" type="button">
               テスト音声を追加して試す
@@ -366,7 +402,7 @@
             <div class="storage-stats tabular">
               <div class="storage-stat">
                 <div id="statPlaylists" class="storage-stat-val">0</div>
-                <div class="storage-stat-label">プレイリスト</div>
+                <div class="storage-stat-label">フォルダ</div>
               </div>
               <div class="storage-stat">
                 <div id="statTracks" class="storage-stat-val">0</div>
@@ -401,17 +437,45 @@
               </li>
               <li class="guide-step">
                 <span class="guide-step-num">3</span>
-                <span>EchoPocket の<strong>「音声を追加」</strong>または<strong>「ZIP一括追加」</strong>を押すと各クラウドが表示されるので、MP3/M4A や教材フォルダの ZIP を選んで取り込めます。</span>
+                <span>EchoPocket のライブラリで<strong>「フォルダ作成」</strong>（サブフォルダも作成可）→ 中を開いて<strong>「音声を追加」</strong>を押し、クラウド内のフォルダで「すべて選択」→「開く」で取り込めます。</span>
               </li>
             </ol>
+            <div class="settings-actions">
+              <button id="btnSettingsDemo" class="secondary-btn" type="button">テスト音声を追加して試す</button>
+            </div>
           </div>
 
           <div class="settings-group">
-            <h2 class="settings-group-title">データ管理</h2>
-            <div class="settings-actions">
-              <button id="btnSettingsDemo" class="secondary-btn" type="button">テスト音声を追加</button>
-              <button id="btnClearAllData" class="secondary-btn danger-btn" type="button">すべての保存データを削除</button>
+            <h2 class="settings-group-title">アンインストール（やめるとき・容量を空ける）</h2>
+            <p class="setting-desc">
+              ホーム画面のアイコンを消すだけでは音声データが残ることがあります。以下の <strong>2ステップ</strong> で端末の容量をきれいに解放できます。
+            </p>
+            <ol class="guide-steps">
+              <li class="guide-step">
+                <span class="uninstall-step-badge">STEP 1</span>
+                <span>下のボタンを押して、端末内に保存された<strong>音声データとオフラインキャッシュをすべて削除</strong>する</span>
+              </li>
+              <li class="guide-step">
+                <span class="uninstall-step-badge">STEP 2</span>
+                <span>iPhone のホーム画面で <strong>EchoPocket アイコンを長押し →「ブックマークを削除」</strong> で完了</span>
+              </li>
+            </ol>
+
+            <div id="uninstallDoneBox" class="uninstall-done-box" hidden>
+              <strong>削除完了しました！</strong><br />
+              端末内の音声データとキャッシュはすべて空（0 B）になりました。このまま iPhone のホーム画面でアイコンを長押し →<strong>「ブックマークを削除」</strong>すればアンインストール完了です。
             </div>
+
+            <button id="btnClearAllData" class="secondary-btn danger-btn" type="button">
+              STEP 1：データとキャッシュを削除
+            </button>
+
+            <details class="uninstall-fallback">
+              <summary>先にアイコンを削除してしまった場合</summary>
+              <p>
+                iPhone の<strong>「設定」→「アプリ」→「Safari」→「詳細」→「Webサイトデータ」</strong>を開き、<code>koukenmaker.github.io</code> を左スワイプして削除してください。
+              </p>
+            </details>
           </div>
         </section>
       </main>
@@ -471,38 +535,6 @@
 
     <!-- ================= BOTTOM SHEETS / MODALS ================= -->
 
-    <!-- Speed Picker Sheet -->
-    <div id="speedSheet" class="sheet-backdrop" hidden>
-      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="speedSheetTitle">
-        <div class="sheet-header">
-          <h3 id="speedSheetTitle" class="sheet-title">再生速度</h3>
-          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
-        </div>
-
-        <div class="fine-speed-row">
-          <button id="speedDecBtn" class="secondary-btn tabular" type="button" style="min-height: 40px; padding: 0 14px">
-            -0.05x
-          </button>
-          <span id="fineSpeedVal" class="fine-speed-val tabular">1.00x</span>
-          <button id="speedIncBtn" class="secondary-btn tabular" type="button" style="min-height: 40px; padding: 0 14px">
-            +0.05x
-          </button>
-        </div>
-
-        <div class="speed-grid tabular">
-          <button class="choice-btn" type="button" data-rate="0.5">0.5x</button>
-          <button class="choice-btn" type="button" data-rate="0.75">0.75x</button>
-          <button class="choice-btn" type="button" data-rate="0.85">0.85x</button>
-          <button class="choice-btn" type="button" data-rate="1">1.0x</button>
-          <button class="choice-btn" type="button" data-rate="1.15">1.15x</button>
-          <button class="choice-btn" type="button" data-rate="1.25">1.25x</button>
-          <button class="choice-btn" type="button" data-rate="1.5">1.5x</button>
-          <button class="choice-btn" type="button" data-rate="1.75">1.75x</button>
-          <button class="choice-btn" type="button" data-rate="2">2.0x</button>
-        </div>
-      </div>
-    </div>
-
     <!-- Sleep Timer Sheet -->
     <div id="sleepSheet" class="sheet-backdrop" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sleepSheetTitle">
@@ -525,20 +557,21 @@
       </div>
     </div>
 
-    <!-- Playlist Create / Rename Sheet -->
+    <!-- Folder Create / Rename Sheet -->
     <div id="playlistModal" class="sheet-backdrop" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="playlistModalTitle">
         <div class="sheet-header">
-          <h3 id="playlistModalTitle" class="sheet-title">新しいプレイリスト</h3>
+          <h3 id="playlistModalTitle" class="sheet-title">新しいフォルダ</h3>
           <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
         </div>
+        <p id="playlistModalHint" class="setting-desc" style="margin: -6px 0 0"></p>
         <form id="playlistForm" style="display: flex; flex-direction: column; gap: 14px">
           <input
             id="playlistNameInput"
             class="text-input"
             type="text"
             maxlength="80"
-            placeholder="例：DUO 3.0、TOEIC 公式問題集"
+            placeholder="例：英語のハノン上級、Disc 1、Unit 1"
             required
           />
           <div class="sheet-footer">
@@ -549,17 +582,17 @@
       </div>
     </div>
 
-    <!-- Playlist Menu Sheet -->
+    <!-- Folder Menu Sheet -->
     <div id="playlistMenuSheet" class="sheet-backdrop" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="playlistMenuTitle">
         <div class="sheet-header">
-          <h3 id="playlistMenuTitle" class="sheet-title">プレイリスト操作</h3>
+          <h3 id="playlistMenuTitle" class="sheet-title">フォルダ操作</h3>
           <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
         </div>
         <div style="display: flex; flex-direction: column; gap: 10px">
-          <button id="menuRenamePlaylist" class="secondary-btn" type="button">名前を変更する</button>
-          <button id="menuSortPlaylist" class="secondary-btn" type="button">ファイル名順（自然順）に並べる</button>
-          <button id="menuDeletePlaylist" class="secondary-btn danger-btn" type="button">このプレイリストを削除</button>
+          <button id="menuRenamePlaylist" class="secondary-btn" type="button">フォルダ名を変更する</button>
+          <button id="menuSortPlaylist" class="secondary-btn" type="button">中の音声をファイル名順に並べる</button>
+          <button id="menuDeletePlaylist" class="secondary-btn danger-btn" type="button">このフォルダと中身をすべて削除</button>
         </div>
       </div>
     </div>
@@ -582,7 +615,7 @@
           </li>
           <li class="guide-step">
             <span class="guide-step-num">3</span>
-            <span>「音声を追加」で複数ファイルを選択、または教材フォルダをまとめた <strong>ZIPファイル</strong> を「ZIP一括追加」から選ぶと自動でプレイリスト化されます。</span>
+            <span>EchoPocket のライブラリで<strong>「フォルダ作成」</strong>（中にサブフォルダも作成可）→ フォルダを開いて<strong>「音声を追加」</strong>を押し、クラウド内のフォルダで「すべて選択」→「開く」で取り込めます。</span>
           </li>
         </ol>
         <button class="primary-btn" type="button" data-close-sheet>わかりました</button>

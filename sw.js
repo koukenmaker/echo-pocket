@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v1';
+const APP_CACHE = 'echo-pocket-shell-v2';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
@@ -246,24 +246,21 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell: cache-first with background refresh for reliable offline launch
+  // App shell: network-first so updates arrive immediately when online,
+  // with instant offline cache fallback when offline or in airplane mode
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((resp) => {
-          if (resp && resp.ok && resp.type === 'basic') {
-            const copy = resp.clone();
-            caches.open(APP_CACHE).then((cache) => cache.put(event.request, copy));
-          }
-          return resp;
-        })
-        .catch(() => null);
-
-      if (cached) {
-        event.waitUntil(networkFetch);
-        return cached;
-      }
-      return networkFetch.then((resp) => resp || caches.match('./index.html'));
-    })
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.ok && resp.type === 'basic') {
+          const copy = resp.clone();
+          caches.open(APP_CACHE).then((cache) => cache.put(event.request, copy));
+        }
+        return resp;
+      })
+      .catch(() =>
+        caches
+          .match(event.request, { ignoreSearch: true })
+          .then((cached) => cached || caches.match('./index.html'))
+      )
   );
 });

@@ -251,3 +251,50 @@ export async function extractZipEntryBlob(zipBlob, entry) {
 
   throw new Error(`未対応の圧縮方式です (${entry.compression})`);
 }
+
+/**
+ * Group extracted ZIP audio entries by their folder path segments so nested
+ * directories inside a ZIP are reproduced faithfully without redundant wrapping.
+ *
+ * Returns an array of `{ folderSegments: string[], entries: Entry[] }` sorted naturally.
+ */
+export function groupZipEntriesByFolder(entries, fallbackRootName) {
+  if (!entries || entries.length === 0) return [];
+  const rootName = (fallbackRootName || '新しいフォルダ').trim();
+
+  // Check if all entries share a single top-level directory inside the ZIP
+  const topSegments = new Set(
+    entries.map((e) => {
+      const parts = e.path.split('/').filter(Boolean);
+      return parts.length > 1 ? parts[0] : '';
+    })
+  );
+  const hasSingleWrapperDir = topSegments.size === 1 && !topSegments.has('');
+
+  const groups = new Map();
+
+  for (const entry of entries) {
+    const parts = entry.path.split('/').filter(Boolean);
+    const dirParts = parts.slice(0, -1);
+
+    let folderSegments;
+    if (dirParts.length === 0) {
+      folderSegments = [rootName];
+    } else if (hasSingleWrapperDir) {
+      // Keep the ZIP's own wrapper directory structure cleanly without double nesting
+      folderSegments = dirParts;
+    } else {
+      folderSegments = [rootName, ...dirParts];
+    }
+
+    const key = folderSegments.join('\0');
+    if (!groups.has(key)) {
+      groups.set(key, { folderSegments, entries: [] });
+    }
+    groups.get(key).entries.push(entry);
+  }
+
+  return Array.from(groups.values()).sort((a, b) =>
+    compareNatural(a.folderSegments.join('/'), b.folderSegments.join('/'))
+  );
+}

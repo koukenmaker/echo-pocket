@@ -1,10 +1,10 @@
 /**
  * IndexedDB storage layer for EchoPocket.
  *
- * Stores:
- * - playlists: { id, name, createdAt, updatedAt }
- * - tracks:    { id, playlistId, title, fileName, mimeType, size, duration, position, order, addedAt }
- * - blobs:     { id, blob, mimeType, size }   (also read directly by sw.js for 206 Range streaming!)
+ * Stores (kept at DB_VERSION 1 so sw.js and app.js never hit schema lockouts):
+ * - playlists: { id, name, parentId (null = root), createdAt, updatedAt }
+ * - tracks:    { id, playlistId ('__root__' or folder id), title, fileName, mimeType, size, duration, position, order, addedAt }
+ * - blobs:     { id, blob, mimeType, size }   (also read directly by sw.js for 206 Range streaming)
  * - meta:      { key, value }                 (settings, lastPlayback, etc.)
  */
 
@@ -12,11 +12,12 @@ import { compareNatural, generateId } from './utils.js';
 
 export const DB_NAME = 'echo-pocket-db';
 export const DB_VERSION = 1;
+export const ROOT_FOLDER_ID = '__root__';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   skipSeconds: 5,
   playbackRate: 1.0,
-  lockScreenMode: 'skip', // 'skip' (5秒戻し/進み) | 'track' (曲送り/曲戻し)
+  lockScreenMode: 'skip', // 'skip' (秒スキップ) | 'track' (曲送り/曲戻し)
   repeatMode: 'sequential', // 'sequential' | 'all' | 'one'
   theme: 'auto', // 'auto' | 'light' | 'dark'
   iosBannerDismissed: false,
@@ -82,16 +83,18 @@ function runTx(storeNames, mode, executor) {
             result = val;
           });
           if (maybePromise && typeof maybePromise.then === 'function') {
-            maybePromise.then((val) => {
-              if (val !== undefined) result = val;
-            }).catch((err) => {
-              try {
-                tx.abort();
-              } catch {
-                // ignore abort errors
-              }
-              reject(err);
-            });
+            maybePromise
+              .then((val) => {
+                if (val !== undefined) result = val;
+              })
+              .catch((err) => {
+                try {
+                  tx.abort();
+                } catch {
+                  // ignore
+                }
+                reject(err);
+              });
           }
         } catch (err) {
           try {
@@ -150,20 +153,24 @@ export async function saveLastPlayback(state) {
   });
 }
 
-// --- Playlists ---
+// --- Hierarchical Folders (Playlists) ---
 
 export async function listPlaylists() {
   const db = await openDatabase();
   const tx = db.transaction('playlists', 'readonly');
   const all = await reqToPromise(tx.objectStore('playlists').getAll());
-  return all.sort((a, b) => a.createdAt - b.createdAt);
+  return all
+    .map((p) => ({ ...p, parentId: p.parentId ?? null }))
+    .sort((a, b) => compareNatural(a.name, b.name));
 }
 
-export async function createPlaylist(name) {
+export async function createPlaylist(name, parentId = null) {
   const now = Date.now();
+  const normalizedParent = !parentId || parentId === ROOT_FOLDER_ID ? null : parentId;
   const playlist = {
     id: generateId('pl'),
-    name: (name || '新しいプレイリスト').trim(),
+    name: (name || '新しいフォルダ').trim(),
+    parentId: normalizedParent,
     createdAt: now,
     updatedAt: now,
   };
@@ -182,25 +189,109 @@ export async function renamePlaylist(playlistId, newName) {
     const req = store.get(playlistId);
     req.onsuccess = () => {
       if (!req.result) return;
-      updated = { ...req.result, name: trimmed, updatedAt: Date.now() };
+      updated = {
+        ...req.result,
+        parentId: req.result.parentId ?? null,
+        name: trimmed,
+        updatedAt: Date.now(),
+      };
       store.put(updated);
     };
   });
   return updated;
 }
 
-export async function deletePlaylist(playlistId) {
-  const tracks = await listTracksByPlaylist(playlistId);
+/**
+ * Find or create a nested folder path (e.g. ['英語のハノン', 'Unit 1']) under `baseParentId`.
+ */
+export async function ensureFolderPath(segments, baseParentId = null) {
+  let parentId = !baseParentId || baseParentId === ROOT_FOLDER_ID ? null : baseParentId;
+  let currentFolder = null;
+  let allFolders = await listPlaylists();
+
+  for (const rawSeg of segments) {
+    const seg = String(rawSeg || '').trim();
+    if (!seg) continue;
+    let match = allFolders.find(
+      (f) => (f.parentId ?? null) === parentId && f.name === seg
+    );
+    if (!match) {
+      match = await createPlaylist(seg, parentId);
+      allFolders.push(match);
+    }
+    currentFolder = match;
+    parentId = match.id;
+  }
+
+  return currentFolder;
+}
+
+/**
+ * Return breadcrumb path array [topFolder, ..., targetFolder] for a folder ID.
+ */
+export function buildFolderBreadcrumbs(allFolders, folderId) {
+  if (!folderId || folderId === ROOT_FOLDER_ID) return [];
+  const byId = new Map(allFolders.map((f) => [f.id, f]));
+  const chain = [];
+  const visited = new Set();
+  let cur = byId.get(folderId);
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
+    chain.unshift(cur);
+    cur = cur.parentId ? byId.get(cur.parentId) : null;
+  }
+  return chain;
+}
+
+/**
+ * Collect folderId and all its nested descendant folder IDs.
+ */
+export function collectDescendantFolderIds(allFolders, folderId) {
+  const result = [folderId];
+  const queue = [folderId];
+  const seen = new Set(result);
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const f of allFolders) {
+      if ((f.parentId ?? null) === cur && !seen.has(f.id)) {
+        seen.add(f.id);
+        result.push(f.id);
+        queue.push(f.id);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Delete a folder, all nested subfolders, and all audio tracks/blobs inside them.
+ */
+export async function deletePlaylistRecursive(playlistId) {
+  const [allFolders, allTracks] = await Promise.all([listPlaylists(), listAllTracks()]);
+  const folderIds = new Set(collectDescendantFolderIds(allFolders, playlistId));
+  const tracksToDelete = allTracks.filter((t) => folderIds.has(t.playlistId));
+
   await runTx(['playlists', 'tracks', 'blobs'], 'readwrite', (tx) => {
-    tx.objectStore('playlists').delete(playlistId);
+    const plStore = tx.objectStore('playlists');
     const trackStore = tx.objectStore('tracks');
     const blobStore = tx.objectStore('blobs');
-    for (const track of tracks) {
+    for (const fid of folderIds) {
+      plStore.delete(fid);
+    }
+    for (const track of tracksToDelete) {
       trackStore.delete(track.id);
       blobStore.delete(track.id);
     }
   });
+
+  return {
+    deletedFolderIds: folderIds,
+    deletedTrackIds: new Set(tracksToDelete.map((t) => t.id)),
+  };
 }
+
+// Keep alias for compatibility
+export const deletePlaylist = deletePlaylistRecursive;
 
 // --- Tracks & Audio Blobs ---
 
@@ -211,14 +302,50 @@ export async function listAllTracks() {
 }
 
 export async function listTracksByPlaylist(playlistId) {
+  const key = playlistId || ROOT_FOLDER_ID;
   const db = await openDatabase();
   const tx = db.transaction('tracks', 'readonly');
   const index = tx.objectStore('tracks').index('playlistId');
-  const tracks = await reqToPromise(index.getAll(playlistId));
+  const tracks = await reqToPromise(index.getAll(key));
   return tracks.sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
     return compareNatural(a.title, b.title);
   });
+}
+
+/**
+ * Collect tracks in a folder and all its descendant subfolders in tree natural order.
+ */
+export async function listTracksRecursive(folderId) {
+  const [allFolders, allTracks] = await Promise.all([listPlaylists(), listAllTracks()]);
+  const byFolder = new Map();
+  for (const t of allTracks) {
+    const list = byFolder.get(t.playlistId) || [];
+    list.push(t);
+    byFolder.set(t.playlistId, list);
+  }
+  for (const list of byFolder.values()) {
+    list.sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order;
+      return compareNatural(a.title, b.title);
+    });
+  }
+
+  const ordered = [];
+  const visit = (fid) => {
+    const direct = byFolder.get(fid) || [];
+    ordered.push(...direct);
+    const parentMatch = fid === ROOT_FOLDER_ID ? null : fid;
+    const children = allFolders
+      .filter((f) => (f.parentId ?? null) === parentMatch)
+      .sort((a, b) => compareNatural(a.name, b.name));
+    for (const child of children) {
+      visit(child.id);
+    }
+  };
+
+  visit(folderId || ROOT_FOLDER_ID);
+  return ordered;
 }
 
 export async function getTrack(trackId) {
@@ -245,11 +372,12 @@ export async function addTrackWithBlob({
   duration = 0,
   order = 0,
 }) {
+  const targetPlaylistId = playlistId || ROOT_FOLDER_ID;
   const id = generateId('trk');
   const typedBlob = blob.type === mimeType ? blob : blob.slice(0, blob.size, mimeType);
   const track = {
     id,
-    playlistId,
+    playlistId: targetPlaylistId,
     title,
     fileName,
     mimeType,
@@ -268,13 +396,15 @@ export async function addTrackWithBlob({
       mimeType,
       size: typedBlob.size,
     });
-    const plStore = tx.objectStore('playlists');
-    const plReq = plStore.get(playlistId);
-    plReq.onsuccess = () => {
-      if (plReq.result) {
-        plStore.put({ ...plReq.result, updatedAt: Date.now() });
-      }
-    };
+    if (targetPlaylistId !== ROOT_FOLDER_ID) {
+      const plStore = tx.objectStore('playlists');
+      const plReq = plStore.get(targetPlaylistId);
+      plReq.onsuccess = () => {
+        if (plReq.result) {
+          plStore.put({ ...plReq.result, updatedAt: Date.now() });
+        }
+      };
+    }
   });
 
   return track;
@@ -302,12 +432,13 @@ export async function deleteTrack(trackId) {
 }
 
 export async function reorderTracks(playlistId, orderedTrackIds) {
+  const targetPlaylistId = playlistId || ROOT_FOLDER_ID;
   await runTx('tracks', 'readwrite', (tx) => {
     const store = tx.objectStore('tracks');
     orderedTrackIds.forEach((id, idx) => {
       const req = store.get(id);
       req.onsuccess = () => {
-        if (req.result && req.result.playlistId === playlistId) {
+        if (req.result && req.result.playlistId === targetPlaylistId) {
           store.put({ ...req.result, order: idx });
         }
       };
@@ -316,10 +447,11 @@ export async function reorderTracks(playlistId, orderedTrackIds) {
 }
 
 export async function sortPlaylistTracksByName(playlistId) {
-  const tracks = await listTracksByPlaylist(playlistId);
+  const targetPlaylistId = playlistId || ROOT_FOLDER_ID;
+  const tracks = await listTracksByPlaylist(targetPlaylistId);
   const sorted = [...tracks].sort((a, b) => compareNatural(a.title, b.title));
   await reorderTracks(
-    playlistId,
+    targetPlaylistId,
     sorted.map((t) => t.id)
   );
   return sorted;
@@ -332,6 +464,32 @@ export async function clearAllData() {
     tx.objectStore('blobs').clear();
     tx.objectStore('meta').clear();
   });
+}
+
+/**
+ * Full uninstall cleanup: wipes IndexedDB, clears all Cache Storage entries,
+ * and unregisters Service Workers so zero audio or offline cache remains.
+ */
+export async function clearAllDataAndCaches() {
+  await clearAllData();
+
+  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    } catch {
+      // ignore cache API errors
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    } catch {
+      // ignore SW errors
+    }
+  }
 }
 
 // --- Storage Persistence & Quota ---
@@ -373,7 +531,7 @@ export async function getStorageSummary() {
         persisted = await navigator.storage.persisted();
       }
     } catch {
-      // ignore storage API errors
+      // ignore
     }
   }
 

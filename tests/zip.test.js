@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
-import { extractZipEntryBlob, listZipAudioEntries } from '../src/zip.js';
+import {
+  extractZipEntryBlob,
+  groupZipEntriesByFolder,
+  listZipAudioEntries,
+} from '../src/zip.js';
 
 /**
  * Minimal ZIP builder for tests supporting STORE (0), DEFLATE (8),
@@ -99,4 +103,45 @@ test('listZipAudioEntries & extractZipEntryBlob extract STORE & DEFLATE, filter 
   const blobSjis = await extractZipEntryBlob(zipBlob, entries[2]);
   assert.equal(blobSjis.type, 'audio/mpeg');
   assert.equal(await blobSjis.text(), 'SJIS-AUDIO-CONTENT');
+});
+
+test('groupZipEntriesByFolder preserves nested subfolders without redundant wrapper duplication', () => {
+  // 1. Flat ZIP entries -> fallback root name
+  const flat = groupZipEntriesByFolder(
+    [{ path: '01.mp3' }, { path: '02.mp3' }],
+    '英語のハノン'
+  );
+  assert.deepEqual(
+    flat.map((g) => g.folderSegments),
+    [['英語のハノン']]
+  );
+
+  // 2. Single wrapper with nested subfolders -> keeps wrapper + subfolders
+  const wrapped = groupZipEntriesByFolder(
+    [
+      { path: 'ハノン上級/Unit 10/01.mp3' },
+      { path: 'ハノン上級/Unit 2/01.mp3' },
+    ],
+    'ハノン上級'
+  );
+  assert.deepEqual(
+    wrapped.map((g) => g.folderSegments),
+    [
+      ['ハノン上級', 'Unit 2'],
+      ['ハノン上級', 'Unit 10'],
+    ]
+  );
+
+  // 3. Multiple top-level dirs inside ZIP -> nests neatly under ZIP root name
+  const multi = groupZipEntriesByFolder(
+    [{ path: 'Disc 2/01.mp3' }, { path: 'Disc 1/01.mp3' }],
+    '瞬間英作文'
+  );
+  assert.deepEqual(
+    multi.map((g) => g.folderSegments),
+    [
+      ['瞬間英作文', 'Disc 1'],
+      ['瞬間英作文', 'Disc 2'],
+    ]
+  );
 });

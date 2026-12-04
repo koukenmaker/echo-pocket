@@ -779,11 +779,85 @@ input:focus-visible {
   transform: scale(0.94);
 }
 
-/* --- Utility Action Strip (Speed, A-B, Repeat, Sleep, Lock Screen) --- */
+/* --- Direct Inline Speed Stepper (-0.1 / 1.0x / +0.1) --- */
+
+.speed-stepper-bar {
+  display: grid;
+  grid-template-columns: 74px 1fr 74px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-sm);
+}
+
+.speed-step-btn {
+  height: 40px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-size: 14px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  transition: transform 0.1s ease, background-color 0.15s ease;
+}
+
+.speed-step-btn:hover {
+  background: var(--bg-press);
+}
+
+.speed-step-btn:active {
+  transform: scale(0.94);
+}
+
+.speed-step-btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.speed-reset-btn {
+  height: 40px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.speed-reset-btn:active {
+  background: var(--bg-subtle);
+}
+
+.speed-readout-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.speed-reset-btn.is-modified .speed-readout-val {
+  color: var(--accent);
+}
+
+.speed-reset-hint {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* --- Utility Action Strip (A-B, Repeat, Sleep, Lock Screen) --- */
 
 .utility-strip {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
 
@@ -794,7 +868,7 @@ input:focus-visible {
   justify-content: center;
   gap: 4px;
   min-height: 58px;
-  padding: 8px 4px;
+  padding: 8px 6px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
@@ -846,70 +920,90 @@ input:focus-visible {
   padding-top: 6px;
 }
 
-.playlist-bar {
+/* Breadcrumb Directory Bar */
+.breadcrumb-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  overflow-x: auto;
-  padding: 2px 0 6px;
-  scrollbar-width: none;
+  min-height: 40px;
 }
 
-.playlist-bar::-webkit-scrollbar {
-  display: none;
-}
-
-.playlist-chip {
-  flex-shrink: 0;
+.breadcrumb-back {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 38px;
-  padding: 0 14px;
+  gap: 4px;
+  height: 36px;
+  padding: 0 12px 0 8px;
   border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--ink-secondary);
   box-shadow: var(--shadow-sm);
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.playlist-chip.is-selected {
-  background: var(--ink-primary);
-  color: var(--bg-canvas);
-  border-color: transparent;
-}
-
-.playlist-chip-count {
-  font-size: 11px;
-  opacity: 0.72;
-}
-
-.playlist-add-chip {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 38px;
-  padding: 0 13px;
-  border-radius: var(--radius-pill);
-  border: 1px dashed var(--border-strong);
-  color: var(--ink-secondary);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--ink-primary);
+  flex-shrink: 0;
 }
 
-.playlist-add-chip:active {
+.breadcrumb-back:active {
   background: var(--bg-subtle);
 }
 
-/* Import Action Grid */
+.breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+  min-width: 0;
+  flex: 1;
+}
+
+.breadcrumb-trail::-webkit-scrollbar {
+  display: none;
+}
+
+.breadcrumb-item {
+  flex-shrink: 0;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.breadcrumb-item:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.breadcrumb-item.is-current {
+  color: var(--ink-primary);
+  font-weight: 800;
+  background: var(--bg-subtle);
+}
+
+.breadcrumb-sep {
+  color: var(--ink-muted);
+  font-size: 13px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+/* Directory Action Grid: New Folder + Add Audio + ZIP */
 .import-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.import-actions .primary-btn,
+.import-actions .secondary-btn {
+  padding: 9px 8px;
+  font-size: 12.5px;
+  gap: 5px;
+  min-height: 44px;
 }
 
 .primary-btn,
@@ -956,6 +1050,93 @@ input:focus-visible {
   background: var(--danger-soft);
   color: var(--danger);
   border: 1px solid rgba(196, 50, 43, 0.22);
+}
+
+/* Section Labels & Folder List */
+.list-section-label {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+  padding: 2px 4px 0;
+}
+
+.folder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.folder-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.folder-open-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 2px 0;
+}
+
+.folder-open-btn:active {
+  opacity: 0.72;
+}
+
+.folder-icon-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.folder-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.folder-name {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-meta {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.folder-chevron {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.folder-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 /* Playlist Toolbar (Title, Search, Sort/Reorder/Menu) */
@@ -1399,6 +1580,53 @@ input:focus-visible {
   flex: 1 1 160px;
 }
 
+/* Uninstall Guide & Completion Banner */
+.uninstall-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.uninstall-done-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--teal-soft);
+  border: 1px solid rgba(15, 118, 110, 0.28);
+  color: var(--ink-primary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.uninstall-done-box strong {
+  color: var(--teal);
+}
+
+.uninstall-fallback {
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 10px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.uninstall-fallback summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.uninstall-fallback p {
+  margin: 8px 0 0;
+  line-height: 1.55;
+}
+
 /* ==========================================================================
    MINI PLAYER & BOTTOM TAB BAR
    ========================================================================== */
@@ -1673,12 +1901,12 @@ input:focus-visible {
   left: 50%;
   top: calc(var(--safe-top) + 14px);
   transform: translateX(-50%) translateY(-14px);
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 28px);
   background: var(--ink-primary);
   color: var(--bg-canvas);
-  padding: 10px 16px;
+  padding: 9px 15px;
   border-radius: var(--radius-pill);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   box-shadow: var(--shadow-lg);
   opacity: 0;
@@ -1686,6 +1914,7 @@ input:focus-visible {
   transition: opacity 0.2s ease, transform 0.2s ease;
   z-index: 80;
   text-align: center;
+  text-wrap: balance;
 }
 
 .toast.is-visible {
