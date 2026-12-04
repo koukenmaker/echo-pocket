@@ -1,0 +1,809 @@
+/**
+ * EchoPocket Audio Player Controller
+ *
+ * Manages:
+ * - Single reusable HTML5 <audio> element (keeps iOS background session alive)
+ * - Service Worker 206 Range streaming URL + automatic Blob URL fallback
+ * - 5-second (configurable) skip & prev/next track controls
+ * - Playback speed (with pitch preservation & iOS reload persistence)
+ * - Auto-resume per track + global last-played state
+ * - A-B Repeat with high-precision rAF loop and ±0.5s fine-tuning
+ * - Sleep timer (timed countdown with fade-out + end-of-track mode)
+ * - iOS Lock Screen Media Session API with toggleable button mode ('skip' vs 'track')
+ */
+
+import * as db from './db.js';
+import { clamp, getFileExtension } from './utils.js';
+
+export class AudioPlayerController extends EventTarget {
+  constructor() {
+    super();
+
+    this.audio = document.createElement('audio');
+    this.audio.preload = 'metadata';
+    this.audio.setAttribute('playsinline', '');
+    this.audio.preservesPitch = true;
+    if ('webkitPreservesPitch' in this.audio) {
+      this.audio.webkitPreservesPitch = true;
+    }
+
+    this.settings = { ...db.DEFAULT_SETTINGS };
+    this.playlist = null;
+    this.tracks = [];
+    this.currentIndex = -1;
+    this.currentTrack = null;
+
+    this.objectUrl = null;
+    this.usedSwUrl = false;
+    this.fallbackTried = false;
+    this.pendingSeekTime = null;
+    this.lastPersistTs = 0;
+
+    // A-B Repeat state
+    this.ab = { a: null, b: null, active: false };
+    this._abRafId = null;
+
+    // Sleep Timer state
+    this.sleep = {
+      mode: 'off', // 'off' | 'timed' | 'end-of-track'
+      endTime: null,
+      remainingMs: 0,
+      minutes: 0,
+    };
+    this._sleepIntervalId = null;
+
+    this._bindAudioEvents();
+    this._bindLifecycleEvents();
+  }
+
+  _emit(type, detail = {}) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+
+  _bindAudioEvents() {
+    const a = this.audio;
+
+    a.addEventListener('loadedmetadata', () => {
+      const dur = Number.isFinite(a.duration) ? a.duration : 0;
+
+      // Apply pending resume position cleanly after metadata loads (critical for iOS Safari)
+      if (this.pendingSeekTime !== null) {
+        const target = dur > 0 ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25)) : Math.max(0, this.pendingSeekTime);
+        this.pendingSeekTime = null;
+        try {
+          a.currentTime = target;
+        } catch {
+          // ignore
+        }
+      }
+
+      this._applyPlaybackRateToElement();
+
+      // Persist newly discovered duration back to IndexedDB
+      if (this.currentTrack && dur > 0 && Math.abs((this.currentTrack.duration || 0) - dur) > 0.5) {
+        this.currentTrack = { ...this.currentTrack, duration: dur };
+        if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === this.currentTrack.id) {
+          this.tracks[this.currentIndex] = this.currentTrack;
+        }
+        db.updateTrackMeta(this.currentTrack.id, { duration: dur }).catch(() => {});
+        this._emit('trackmeta', { track: this.currentTrack });
+      }
+
+      this._updateMediaSessionPosition();
+      this._emit('time', this.getSnapshot());
+    });
+
+    a.addEventListener('durationchange', () => {
+      this._updateMediaSessionPosition();
+      this._emit('time', this.getSnapshot());
+    });
+
+    a.addEventListener('timeupdate', () => {
+      this._checkABLoop();
+      this._emit('time', this.getSnapshot());
+
+      const now = Date.now();
+      if (now - this.lastPersistTs >= 2000) {
+        this.lastPersistTs = now;
+        this.persistCurrentPosition();
+      }
+    });
+
+    a.addEventListener('play', () => {
+      this._applyPlaybackRateToElement();
+      this._startABWatcher();
+      this._updateMediaSessionPlaybackState('playing');
+      this._updateMediaSessionPosition();
+      this._emit('state', this.getSnapshot());
+    });
+
+    a.addEventListener('pause', () => {
+      this._stopABWatcher();
+      this.persistCurrentPosition();
+      this._updateMediaSessionPlaybackState('paused');
+      this._updateMediaSessionPosition();
+      this._emit('state', this.getSnapshot());
+    });
+
+    a.addEventListener('seeked', () => {
+      this.persistCurrentPosition();
+      this._updateMediaSessionPosition();
+      this._emit('time', this.getSnapshot());
+    });
+
+    a.addEventListener('ended', () => {
+      this._stopABWatcher();
+      this._handleTrackEnded();
+    });
+
+    a.addEventListener('error', async () => {
+      // If SW streaming failed for any reason, transparently retry once with direct Blob URL
+      if (this.usedSwUrl && !this.fallbackTried && this.currentTrack) {
+        this.fallbackTried = true;
+        const wasPlaying = !a.paused;
+        const resumePos = Number.isFinite(a.currentTime) ? a.currentTime : this.pendingSeekTime || 0;
+        await this._loadAudioSource(this.currentTrack, {
+          forceBlobFallback: true,
+          seekTime: resumePos,
+          autoplay: wasPlaying,
+        });
+        return;
+      }
+      this._emit('error', {
+        message: 'この音声ファイルを再生できませんでした。形式が非対応かファイルが破損している可能性があります。',
+      });
+    });
+  }
+
+  _bindLifecycleEvents() {
+    const saveNow = () => {
+      this.persistCurrentPosition();
+    };
+    window.addEventListener('pagehide', saveNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        saveNow();
+      }
+    });
+  }
+
+  // --- Settings ---
+
+  applySettings(settings) {
+    this.settings = { ...db.DEFAULT_SETTINGS, ...settings };
+    this._applyPlaybackRateToElement();
+    this._registerMediaSessionHandlers();
+    this._updateMediaSessionPosition();
+    this._emit('settings', { settings: this.settings });
+  }
+
+  _applyPlaybackRateToElement() {
+    const rate = clamp(Number(this.settings.playbackRate) || 1.0, 0.5, 2.0);
+    this.audio.defaultPlaybackRate = rate;
+    this.audio.playbackRate = rate;
+  }
+
+  async setPlaybackRate(rate) {
+    const rounded = Math.round(clamp(Number(rate) || 1.0, 0.5, 2.0) * 100) / 100;
+    this.settings = await db.saveSettings({ playbackRate: rounded });
+    this._applyPlaybackRateToElement();
+    this._updateMediaSessionPosition();
+    this._emit('settings', { settings: this.settings });
+    return rounded;
+  }
+
+  async setSkipSeconds(seconds) {
+    const valid = clamp(Math.round(Number(seconds) || 5), 1, 60);
+    this.settings = await db.saveSettings({ skipSeconds: valid });
+    this._registerMediaSessionHandlers();
+    this._emit('settings', { settings: this.settings });
+    return valid;
+  }
+
+  async setLockScreenMode(mode) {
+    const valid = mode === 'track' ? 'track' : 'skip';
+    this.settings = await db.saveSettings({ lockScreenMode: valid });
+    this._registerMediaSessionHandlers();
+    this._emit('settings', { settings: this.settings });
+    return valid;
+  }
+
+  async cycleRepeatMode() {
+    const order = ['sequential', 'all', 'one'];
+    const idx = order.indexOf(this.settings.repeatMode);
+    const next = order[(idx + 1) % order.length];
+    this.settings = await db.saveSettings({ repeatMode: next });
+    this._emit('settings', { settings: this.settings });
+    return next;
+  }
+
+  // --- Queue & Track Loading ---
+
+  /**
+   * Sync updated playlist/tracks list (e.g. after reorder, rename, or deletion)
+   * without interrupting active playback when the current track still exists.
+   */
+  syncPlaylistTracks(playlist, tracks) {
+    if (!this.playlist || !playlist || this.playlist.id !== playlist.id) return;
+    this.playlist = playlist;
+    this.tracks = tracks;
+
+    if (this.currentTrack) {
+      const idx = tracks.findIndex((t) => t.id === this.currentTrack.id);
+      if (idx >= 0) {
+        this.currentIndex = idx;
+        this.currentTrack = {
+          ...tracks[idx],
+          duration: this.currentTrack.duration || tracks[idx].duration,
+        };
+      } else {
+        this.stopAndClear();
+      }
+    }
+    this._updateMediaSessionMetadata();
+    this._emit('state', this.getSnapshot());
+  }
+
+  stopAndClear() {
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    this._revokeObjectUrl();
+    this.playlist = null;
+    this.tracks = [];
+    this.currentIndex = -1;
+    this.currentTrack = null;
+    this.clearAB();
+    this._updateMediaSessionPlaybackState('none');
+    this._emit('state', this.getSnapshot());
+  }
+
+  async loadTrack(playlist, tracks, trackId, { autoplay = false, startAt = null } = {}) {
+    if (!playlist || !tracks || tracks.length === 0) return false;
+    const idx = tracks.findIndex((t) => t.id === trackId);
+    if (idx === -1) return false;
+
+    // Save previous track position before switching
+    if (this.currentTrack && this.currentTrack.id !== trackId) {
+      await this.persistCurrentPosition();
+    }
+
+    this.playlist = playlist;
+    this.tracks = tracks;
+    this.currentIndex = idx;
+    this.currentTrack = tracks[idx];
+    this.clearAB();
+
+    const seekTime =
+      startAt !== null && Number.isFinite(startAt)
+        ? Math.max(0, startAt)
+        : Math.max(0, this.currentTrack.position || 0);
+
+    await this._loadAudioSource(this.currentTrack, {
+      forceBlobFallback: false,
+      seekTime,
+      autoplay,
+    });
+
+    await db.saveLastPlayback({
+      playlistId: playlist.id,
+      trackId: this.currentTrack.id,
+      position: seekTime,
+    });
+
+    this._updateMediaSessionMetadata();
+    this._registerMediaSessionHandlers();
+    this._emit('trackchange', this.getSnapshot());
+    return true;
+  }
+
+  async _loadAudioSource(track, { forceBlobFallback = false, seekTime = 0, autoplay = false }) {
+    this._revokeObjectUrl();
+    this.pendingSeekTime = seekTime;
+    this.fallbackTried = forceBlobFallback;
+
+    const canUseSw =
+      !forceBlobFallback &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      Boolean(navigator.serviceWorker.controller);
+
+    if (canUseSw) {
+      this.usedSwUrl = true;
+      const ext = getFileExtension(track.fileName) || '.mp3';
+      const url = new URL(`./__offline_audio__/${encodeURIComponent(track.id)}${ext}`, window.location.href).href;
+      this.audio.src = url;
+    } else {
+      this.usedSwUrl = false;
+      const rec = await db.getAudioBlobRecord(track.id);
+      if (!rec || !rec.blob) {
+        this._emit('error', { message: '音声データが見つかりませんでした。' });
+        return;
+      }
+      const typedBlob = rec.blob.type
+        ? rec.blob
+        : rec.blob.slice(0, rec.blob.size, rec.mimeType || track.mimeType || 'audio/mpeg');
+      this.objectUrl = URL.createObjectURL(typedBlob);
+      this.audio.src = this.objectUrl;
+    }
+
+    this.audio.load();
+    this._applyPlaybackRateToElement();
+
+    if (autoplay) {
+      try {
+        await this.audio.play();
+      } catch (err) {
+        // Autoplay may be blocked by browser policy until user gesture
+        if (err?.name !== 'AbortError') {
+          this._emit('state', this.getSnapshot());
+        }
+      }
+    }
+  }
+
+  _revokeObjectUrl() {
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+  }
+
+  // --- Playback Controls ---
+
+  async play() {
+    if (!this.currentTrack) return;
+    this._applyPlaybackRateToElement();
+    try {
+      await this.audio.play();
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        this._emit('error', { message: '再生を開始できませんでした。もう一度タップしてください。' });
+      }
+    }
+  }
+
+  pause() {
+    this.audio.pause();
+  }
+
+  async togglePlayPause() {
+    if (!this.currentTrack) return;
+    if (this.audio.paused) {
+      await this.play();
+    } else {
+      this.pause();
+    }
+  }
+
+  seekTo(seconds) {
+    if (!this.currentTrack) return;
+    const dur = this.getDuration();
+    const target = dur > 0 ? clamp(seconds, 0, dur) : Math.max(0, seconds);
+    if (this.audio.readyState >= 1) {
+      try {
+        this.audio.currentTime = target;
+      } catch {
+        this.pendingSeekTime = target;
+      }
+    } else {
+      this.pendingSeekTime = target;
+    }
+    this._updateMediaSessionPosition();
+    this._emit('time', this.getSnapshot());
+  }
+
+  skip(deltaSeconds) {
+    if (!this.currentTrack) return;
+    const base = this.getCurrentTime();
+    this.seekTo(base + deltaSeconds);
+  }
+
+  skipBackward() {
+    this.skip(-(this.settings.skipSeconds || 5));
+  }
+
+  skipForward() {
+    this.skip(this.settings.skipSeconds || 5);
+  }
+
+  async prevTrack({ forcePrevious = false } = {}) {
+    if (!this.currentTrack || this.tracks.length === 0) return;
+    const wasPlaying = !this.audio.paused;
+
+    // Standard iOS audio UX: if > 3s into track, first tap restarts current track
+    if (!forcePrevious && this.getCurrentTime() > 3) {
+      this.seekTo(0);
+      if (wasPlaying) await this.play();
+      return;
+    }
+
+    let prevIdx = this.currentIndex - 1;
+    if (prevIdx < 0) {
+      if (this.settings.repeatMode === 'all' && this.tracks.length > 1) {
+        prevIdx = this.tracks.length - 1;
+      } else {
+        this.seekTo(0);
+        if (wasPlaying) await this.play();
+        return;
+      }
+    }
+
+    const target = this.tracks[prevIdx];
+    await this.loadTrack(this.playlist, this.tracks, target.id, {
+      autoplay: wasPlaying,
+      startAt: 0,
+    });
+  }
+
+  async nextTrack({ autoAdvance = false } = {}) {
+    if (!this.currentTrack || this.tracks.length === 0) return false;
+    const wasPlaying = autoAdvance || !this.audio.paused;
+
+    let nextIdx = this.currentIndex + 1;
+    if (nextIdx >= this.tracks.length) {
+      if (this.settings.repeatMode === 'all') {
+        nextIdx = 0;
+      } else {
+        if (!autoAdvance) {
+          this._emit('notice', { message: '最後のトラックです' });
+        }
+        return false;
+      }
+    }
+
+    const target = this.tracks[nextIdx];
+    await this.loadTrack(this.playlist, this.tracks, target.id, {
+      autoplay: wasPlaying,
+      startAt: 0,
+    });
+    return true;
+  }
+
+  async _handleTrackEnded() {
+    // Reset finished track's resume position to 0
+    if (this.currentTrack) {
+      this.currentTrack = { ...this.currentTrack, position: 0 };
+      if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === this.currentTrack.id) {
+        this.tracks[this.currentIndex] = this.currentTrack;
+      }
+      await db.updateTrackMeta(this.currentTrack.id, { position: 0 }).catch(() => {});
+    }
+
+    // Sleep timer: "End of current track"
+    if (this.sleep.mode === 'end-of-track') {
+      this.cancelSleepTimer();
+      this._emit('notice', { message: 'スリープタイマーにより再生を停止しました' });
+      this._emit('state', this.getSnapshot());
+      return;
+    }
+
+    // Repeat One
+    if (this.settings.repeatMode === 'one') {
+      this.seekTo(0);
+      await this.play();
+      return;
+    }
+
+    // Advance to next track if available
+    const advanced = await this.nextTrack({ autoAdvance: true });
+    if (!advanced) {
+      await db.saveLastPlayback({
+        playlistId: this.playlist?.id,
+        trackId: this.currentTrack?.id,
+        position: 0,
+      }).catch(() => {});
+      this._updateMediaSessionPlaybackState('paused');
+      this._emit('state', this.getSnapshot());
+    }
+  }
+
+  // --- Auto-Resume Persistence ---
+
+  async persistCurrentPosition() {
+    if (!this.currentTrack || !this.playlist) return;
+    const pos = this.getCurrentTime();
+    const dur = this.getDuration();
+    // If within 1.5s of the very end, store 0 so resuming doesn't instantly end
+    const storedPos = dur > 5 && dur - pos < 1.5 ? 0 : pos;
+
+    this.currentTrack = { ...this.currentTrack, position: storedPos };
+    if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === this.currentTrack.id) {
+      this.tracks[this.currentIndex] = this.currentTrack;
+    }
+
+    await Promise.all([
+      db.updateTrackMeta(this.currentTrack.id, { position: storedPos }).catch(() => {}),
+      db.saveLastPlayback({
+        playlistId: this.playlist.id,
+        trackId: this.currentTrack.id,
+        position: storedPos,
+      }).catch(() => {}),
+    ]);
+  }
+
+  // --- A-B Repeat ---
+
+  toggleAB() {
+    if (!this.currentTrack) return this.ab;
+    const now = this.getCurrentTime();
+    const dur = this.getDuration();
+
+    if (this.ab.a === null) {
+      this.ab = { a: now, b: null, active: false };
+    } else if (this.ab.b === null) {
+      let a = this.ab.a;
+      let b = now;
+      if (b < a) {
+        [a, b] = [b, a];
+      }
+      if (b - a < 0.3) {
+        b = dur > 0 ? Math.min(dur, a + 1.0) : a + 1.0;
+      }
+      this.ab = { a, b, active: true };
+      if (now >= b || now < a) {
+        this.seekTo(a);
+      }
+      if (!this.audio.paused) {
+        this._startABWatcher();
+      }
+    } else {
+      this.clearAB();
+      return this.ab;
+    }
+
+    this._emit('ab', { ab: { ...this.ab } });
+    return this.ab;
+  }
+
+  nudgeA(deltaSec) {
+    if (this.ab.a === null) return;
+    const dur = this.getDuration();
+    const maxA = this.ab.b !== null ? Math.max(0, this.ab.b - 0.3) : dur > 0 ? dur : Infinity;
+    this.ab = { ...this.ab, a: clamp(this.ab.a + deltaSec, 0, maxA) };
+    this._emit('ab', { ab: { ...this.ab } });
+  }
+
+  nudgeB(deltaSec) {
+    if (this.ab.b === null) return;
+    const dur = this.getDuration();
+    const minB = (this.ab.a ?? 0) + 0.3;
+    const maxB = dur > 0 ? dur : Infinity;
+    this.ab = { ...this.ab, b: clamp(this.ab.b + deltaSec, minB, maxB) };
+    this._emit('ab', { ab: { ...this.ab } });
+  }
+
+  clearAB() {
+    this._stopABWatcher();
+    if (this.ab.a === null && this.ab.b === null && !this.ab.active) return;
+    this.ab = { a: null, b: null, active: false };
+    this._emit('ab', { ab: { ...this.ab } });
+  }
+
+  _checkABLoop() {
+    if (!this.ab.active || this.ab.a === null || this.ab.b === null) return;
+    if (this.audio.currentTime >= this.ab.b) {
+      try {
+        this.audio.currentTime = this.ab.a;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  _startABWatcher() {
+    this._stopABWatcher();
+    if (!this.ab.active || this.audio.paused) return;
+    const tick = () => {
+      if (!this.ab.active || this.audio.paused) {
+        this._abRafId = null;
+        return;
+      }
+      this._checkABLoop();
+      this._abRafId = requestAnimationFrame(tick);
+    };
+    this._abRafId = requestAnimationFrame(tick);
+  }
+
+  _stopABWatcher() {
+    if (this._abRafId !== null) {
+      cancelAnimationFrame(this._abRafId);
+      this._abRafId = null;
+    }
+  }
+
+  // --- Sleep Timer ---
+
+  setSleepTimer(option) {
+    this.cancelSleepTimer(false);
+
+    if (!option || option === 'off') {
+      this._emit('sleep', { sleep: { ...this.sleep } });
+      return;
+    }
+
+    if (option === 'end-of-track') {
+      this.sleep = { mode: 'end-of-track', endTime: null, remainingMs: 0, minutes: 0 };
+      this._emit('sleep', { sleep: { ...this.sleep } });
+      return;
+    }
+
+    const minutes = Number(option);
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+
+    const durationMs = minutes * 60_000;
+    const endTime = Date.now() + durationMs;
+    this.sleep = {
+      mode: 'timed',
+      endTime,
+      remainingMs: durationMs,
+      minutes,
+    };
+
+    this._sleepIntervalId = window.setInterval(() => {
+      const rem = this.sleep.endTime - Date.now();
+      if (rem <= 0) {
+        this.audio.pause();
+        this.audio.volume = 1;
+        this.cancelSleepTimer();
+        this._emit('notice', { message: 'スリープタイマーで再生を停止しました' });
+        return;
+      }
+      // Smooth 3-second fade-out before pausing (supported on desktop/Android; gracefully ignored on iOS)
+      if (rem <= 3000 && !this.audio.paused) {
+        try {
+          this.audio.volume = clamp(rem / 3000, 0.05, 1);
+        } catch {
+          // ignore
+        }
+      }
+      this.sleep = { ...this.sleep, remainingMs: rem };
+      this._emit('sleep', { sleep: { ...this.sleep } });
+    }, 500);
+
+    this._emit('sleep', { sleep: { ...this.sleep } });
+  }
+
+  cancelSleepTimer(emit = true) {
+    if (this._sleepIntervalId !== null) {
+      clearInterval(this._sleepIntervalId);
+      this._sleepIntervalId = null;
+    }
+    try {
+      this.audio.volume = 1;
+    } catch {
+      // ignore
+    }
+    this.sleep = { mode: 'off', endTime: null, remainingMs: 0, minutes: 0 };
+    if (emit) {
+      this._emit('sleep', { sleep: { ...this.sleep } });
+    }
+  }
+
+  // --- Media Session API (iPhone Lock Screen & AirPods) ---
+
+  _updateMediaSessionMetadata() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') {
+      return;
+    }
+    if (!this.currentTrack) {
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    const icon192 = new URL('./icons/icon-192.png', window.location.href).href;
+    const icon512 = new URL('./icons/icon-512.png', window.location.href).href;
+
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: this.currentTrack.title,
+      artist: this.playlist?.name || 'EchoPocket',
+      album: 'EchoPocket',
+      artwork: [
+        { src: icon192, sizes: '192x192', type: 'image/png' },
+        { src: icon512, sizes: '512x512', type: 'image/png' },
+      ],
+    });
+  }
+
+  _updateMediaSessionPlaybackState(state) {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = state;
+    } catch {
+      // ignore
+    }
+  }
+
+  _updateMediaSessionPosition() {
+    if (
+      typeof navigator === 'undefined' ||
+      !('mediaSession' in navigator) ||
+      typeof navigator.mediaSession.setPositionState !== 'function'
+    ) {
+      return;
+    }
+    const duration = this.getDuration();
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const position = clamp(this.getCurrentTime(), 0, duration);
+    const playbackRate = clamp(this.audio.playbackRate || 1.0, 0.5, 2.0);
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate,
+        position,
+      });
+    } catch {
+      // ignore invalid states on some browsers
+    }
+  }
+
+  _safeSetAction(action, handler) {
+    try {
+      navigator.mediaSession.setActionHandler(action, handler);
+    } catch {
+      // Unsupported action in this browser
+    }
+  }
+
+  _registerMediaSessionHandlers() {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+
+    this._safeSetAction('play', () => this.play());
+    this._safeSetAction('pause', () => this.pause());
+    this._safeSetAction('seekto', (details) => {
+      if (details && Number.isFinite(details.seekTime)) {
+        this.seekTo(details.seekTime);
+      }
+    });
+
+    if (this.settings.lockScreenMode === 'track') {
+      // Track switching mode on iOS Lock Screen
+      this._safeSetAction('seekbackward', null);
+      this._safeSetAction('seekforward', null);
+      this._safeSetAction('previoustrack', () => this.prevTrack());
+      this._safeSetAction('nexttrack', () => this.nextTrack());
+    } else {
+      // 5-second (or configured) skip mode on iOS Lock Screen
+      this._safeSetAction('previoustrack', null);
+      this._safeSetAction('nexttrack', null);
+      this._safeSetAction('seekbackward', (details) => {
+        const offset = details?.seekOffset || this.settings.skipSeconds || 5;
+        this.skip(-offset);
+      });
+      this._safeSetAction('seekforward', (details) => {
+        const offset = details?.seekOffset || this.settings.skipSeconds || 5;
+        this.skip(offset);
+      });
+    }
+  }
+
+  // --- Read Helpers ---
+
+  getCurrentTime() {
+    if (this.pendingSeekTime !== null && this.audio.readyState < 1) {
+      return this.pendingSeekTime;
+    }
+    return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+  }
+
+  getDuration() {
+    if (Number.isFinite(this.audio.duration) && this.audio.duration > 0) {
+      return this.audio.duration;
+    }
+    return this.currentTrack?.duration || 0;
+  }
+
+  getSnapshot() {
+    return {
+      playlist: this.playlist,
+      tracks: this.tracks,
+      currentIndex: this.currentIndex,
+      currentTrack: this.currentTrack,
+      isPlaying: Boolean(this.currentTrack && !this.audio.paused),
+      currentTime: this.getCurrentTime(),
+      duration: this.getDuration(),
+      settings: { ...this.settings },
+      ab: { ...this.ab },
+      sleep: { ...this.sleep },
+    };
+  }
+}

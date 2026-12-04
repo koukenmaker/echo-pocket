@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="auto">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Google Drive・OneDrive・pCloudの英語学習音声をiPhone端末に保存してオフライン再生できるシンプル無料PWAプレイヤー。5秒戻し、曲送り、倍速、A-Bリピート、スリープタイマー、ZIP一括取り込み対応。"
+    />
+    <meta name="theme-color" content="#f5f2eb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121210" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="EchoPocket" />
+
+    <title>EchoPocket — 英語音声オフラインプレイヤー</title>
+
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles/main.css" />
+  </head>
+  <body>
+    <!-- Hidden file pickers (intentionally no restrictive accept attr so iOS Google Drive/OneDrive/pCloud never grey out audio or ZIP files) -->
+    <input id="audioFileInput" type="file" multiple hidden />
+    <input id="zipFileInput" type="file" multiple hidden />
+
+    <div class="app-shell">
+      <!-- iOS Safari Home Screen Install Banner -->
+      <div id="iosBanner" class="ios-banner" hidden>
+        <div class="ios-banner-text">
+          <strong>ホーム画面に追加</strong>すると、アプリのように使えて<strong>7日後の自動削除も防げます</strong>（Safari下の共有ボタン →「ホーム画面に追加」）
+        </div>
+        <button id="iosBannerClose" class="ios-banner-close" type="button" aria-label="案内を閉じる">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Header -->
+      <header class="app-header">
+        <div class="brand">
+          <img class="brand-icon" src="./icons/icon-192.png" alt="EchoPocket アイコン" width="30" height="30" />
+          <h1 class="brand-title">EchoPocket</h1>
+        </div>
+        <div class="header-status">
+          <span id="offlineChip" class="offline-chip" aria-live="polite">
+            <span class="offline-dot" aria-hidden="true"></span>
+            <span id="offlineLabel">オフライン保存OK</span>
+          </span>
+        </div>
+      </header>
+
+      <!-- Main Views -->
+      <main id="viewsContainer" class="views-container">
+        <!-- ================= PLAYER VIEW ================= -->
+        <section id="viewPlayer" class="view-panel player-panel is-active" aria-label="プレイヤー">
+          <!-- Empty state -->
+          <div id="playerEmpty" class="player-empty">
+            <img class="empty-emblem" src="./icons/icon-192.png" alt="EchoPocket" width="96" height="96" />
+            <h2>英語音声をポケットに</h2>
+            <p>
+              Google Drive・OneDrive・pCloud の音声ファイルや ZIP を端末に保存して、オフラインで快適に聞き返せます。
+            </p>
+            <div class="empty-actions">
+              <button id="emptyImportBtn" class="primary-btn" type="button">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                音声ファイルを追加
+              </button>
+              <button id="emptyZipBtn" class="secondary-btn" type="button">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 8v13H3V8" />
+                  <path d="M1 3h22v5H1z" />
+                  <path d="M10 12h4" />
+                </svg>
+                ZIPからまとめて追加
+              </button>
+              <button id="emptyDemoBtn" class="secondary-btn" type="button">
+                テスト音声で動作を試す
+              </button>
+              <button id="emptyCloudGuideBtn" class="cloud-guide-trigger" type="button">
+                Google Drive / OneDrive / pCloud から選ぶ手順を見る
+              </button>
+            </div>
+          </div>
+
+          <!-- Active Player Stage -->
+          <div id="playerStage" class="player-stage" hidden>
+            <div class="deck-visual">
+              <div class="deck-top-row">
+                <span id="deckPlaylistPill" class="deck-playlist-pill">プレイリスト</span>
+                <span id="deckTrackPos" class="deck-track-pos tabular">1 / 1</span>
+              </div>
+
+              <div id="studioDial" class="studio-dial" aria-hidden="true">
+                <div class="dial-ring"></div>
+                <svg class="dial-progress-svg" viewBox="0 0 160 160">
+                  <circle class="dial-progress-track" cx="80" cy="80" r="74" />
+                  <circle
+                    id="dialProgressArc"
+                    class="dial-progress-arc"
+                    cx="80"
+                    cy="80"
+                    r="74"
+                    stroke-dasharray="464.96"
+                    stroke-dashoffset="464.96"
+                  />
+                </svg>
+                <div class="dial-core">
+                  <div class="dial-bars">
+                    <span class="dial-bar"></span>
+                    <span class="dial-bar"></span>
+                    <span class="dial-bar"></span>
+                    <span class="dial-bar"></span>
+                  </div>
+                  <span id="dialSpeedReadout" class="dial-speed-readout tabular">1.0x</span>
+                </div>
+              </div>
+
+              <div class="track-meta-block">
+                <h2 id="nowTitle" class="now-title">トラック名</h2>
+                <div id="statusBadges" class="status-badges"></div>
+              </div>
+            </div>
+
+            <!-- Timeline & A-B Range -->
+            <div class="timeline-section">
+              <div
+                id="scrubberWrap"
+                class="scrubber-wrap"
+                role="slider"
+                tabindex="0"
+                aria-label="再生位置"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              >
+                <div class="scrubber-rail">
+                  <div id="scrubberAbRange" class="scrubber-ab-range" hidden></div>
+                  <div id="scrubberPinA" class="scrubber-ab-pin" hidden>A</div>
+                  <div id="scrubberPinB" class="scrubber-ab-pin" hidden>B</div>
+                  <div id="scrubberFill" class="scrubber-fill"></div>
+                  <div id="scrubberThumb" class="scrubber-thumb"></div>
+                </div>
+              </div>
+              <div class="time-row tabular">
+                <span id="timeCurrent">0:00</span>
+                <span id="timeDuration">0:00</span>
+              </div>
+
+              <!-- A-B Fine-tuning Dock (shown when A or A-B is active) -->
+              <div id="abDock" class="ab-dock" hidden>
+                <div class="ab-point-group">
+                  <span class="ab-point-label">A</span>
+                  <span id="abTimeA" class="ab-point-time tabular">0:00.0</span>
+                  <button id="abMinusA" class="ab-nudge-btn tabular" type="button" aria-label="A点を0.5秒戻す">-0.5</button>
+                  <button id="abPlusA" class="ab-nudge-btn tabular" type="button" aria-label="A点を0.5秒進める">+0.5</button>
+                </div>
+                <div id="abPointBGroup" class="ab-point-group" hidden>
+                  <span class="ab-point-label">B</span>
+                  <span id="abTimeB" class="ab-point-time tabular">0:00.0</span>
+                  <button id="abMinusB" class="ab-nudge-btn tabular" type="button" aria-label="B点を0.5秒戻す">-0.5</button>
+                  <button id="abPlusB" class="ab-nudge-btn tabular" type="button" aria-label="B点を0.5秒進める">+0.5</button>
+                </div>
+                <button id="abClearBtn" class="ab-clear-btn" type="button">解除</button>
+              </div>
+            </div>
+
+            <!-- Main Transport Controls: Prev | -5s | Play/Pause | +5s | Next -->
+            <div class="transport-row">
+              <button id="btnPrevTrack" class="transport-btn transport-track-btn" type="button" aria-label="前の曲">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4" y="5" width="2.6" height="14" rx="1.3" />
+                  <path d="M19.5 6.2a1 1 0 0 0-1.52-.85l-9.2 5.8a1 1 0 0 0 0 1.7l9.2 5.8a1 1 0 0 0 1.52-.85V6.2Z" />
+                </svg>
+              </button>
+
+              <button id="btnSkipBack" class="transport-btn transport-skip-btn" type="button" aria-label="5秒戻す">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+                <span id="skipBackLabel" class="skip-num tabular">-5s</span>
+              </button>
+
+              <button id="btnPlayPause" class="transport-btn transport-play-btn" type="button" aria-label="再生">
+                <svg id="iconPlay" width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M7.5 5.14a1.2 1.2 0 0 1 1.84-1.02l10.2 6.86a1.2 1.2 0 0 1 0 2l-10.2 6.86A1.2 1.2 0 0 1 7.5 18.8V5.14Z" />
+                </svg>
+                <svg id="iconPause" width="32" height="32" viewBox="0 0 24 24" fill="currentColor" hidden>
+                  <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
+                  <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
+                </svg>
+              </button>
+
+              <button id="btnSkipFwd" class="transport-btn transport-skip-btn" type="button" aria-label="5秒進める">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                  <path d="M21 3v5h-5" />
+                </svg>
+                <span id="skipFwdLabel" class="skip-num tabular">+5s</span>
+              </button>
+
+              <button id="btnNextTrack" class="transport-btn transport-track-btn" type="button" aria-label="次の曲">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="17.4" y="5" width="2.6" height="14" rx="1.3" />
+                  <path d="M4.5 6.2a1 1 0 0 1 1.52-.85l9.2 5.8a1 1 0 0 1 0 1.7l-9.2 5.8A1 1 0 0 1 4.5 17.8V6.2Z" />
+                </svg>
+              </button>
+            </div>
+
+            <!-- Utility Strip -->
+            <div class="utility-strip">
+              <button id="btnSpeed" class="util-btn" type="button" aria-label="再生速度">
+                <span id="speedVal" class="util-val tabular">1.0x</span>
+                <span>速度</span>
+              </button>
+
+              <button id="btnAB" class="util-btn" type="button" aria-label="A-Bリピート">
+                <span id="abVal" class="util-val">A-B</span>
+                <span>区間</span>
+              </button>
+
+              <button id="btnRepeat" class="util-btn" type="button" aria-label="リピート切替">
+                <span id="repeatVal" class="util-val">連続</span>
+                <span>リピート</span>
+              </button>
+
+              <button id="btnSleep" class="util-btn" type="button" aria-label="スリープタイマー">
+                <span id="sleepVal" class="util-val tabular">OFF</span>
+                <span>タイマー</span>
+              </button>
+
+              <button id="btnLockMode" class="util-btn" type="button" aria-label="ロック画面ボタン切替">
+                <span id="lockModeVal" class="util-val tabular">5秒</span>
+                <span>ロック画面</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= LIBRARY VIEW ================= -->
+        <section id="viewLibrary" class="view-panel library-panel" aria-label="ライブラリ">
+          <div id="playlistBar" class="playlist-bar" role="tablist" aria-label="プレイリスト一覧"></div>
+
+          <div class="import-actions">
+            <button id="btnImportAudio" class="primary-btn" type="button">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              音声を追加
+            </button>
+            <button id="btnImportZip" class="secondary-btn" type="button">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 8v13H3V8" />
+                <path d="M1 3h22v5H1z" />
+                <path d="M10 12h4" />
+              </svg>
+              ZIP一括追加
+            </button>
+          </div>
+
+          <div id="playlistHeaderCard" class="playlist-header-card" hidden>
+            <div class="playlist-header-top">
+              <div class="playlist-heading-wrap">
+                <h2 id="playlistHeading" class="playlist-heading">プレイリスト</h2>
+                <div id="playlistSubmeta" class="playlist-submeta tabular">0曲</div>
+              </div>
+              <div class="playlist-tools">
+                <button id="btnSortNatural" class="icon-pill-btn" type="button" title="名前順（自然順）に並べ替え">
+                  名前順
+                </button>
+                <button id="btnToggleReorder" class="icon-pill-btn" type="button" aria-pressed="false">
+                  並替
+                </button>
+                <button id="btnPlaylistMenu" class="icon-circle-btn" type="button" aria-label="プレイリスト設定">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                    <circle cx="5" cy="12" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="19" cy="12" r="2" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="searchWrap" class="search-box" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input id="trackSearchInput" class="search-input" type="search" placeholder="トラック名で絞り込み..." />
+              <button id="trackSearchClear" class="search-clear" type="button" aria-label="検索をクリア" hidden>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <ul id="trackList" class="track-list"></ul>
+
+          <div id="libraryEmpty" class="library-empty" hidden>
+            <h3>まだ音声が入っていません</h3>
+            <p>
+              上の「音声を追加」または「ZIP一括追加」から、Google Drive・OneDrive・pCloud 内の英語音声を取り込めます。
+            </p>
+            <button id="libEmptyDemoBtn" class="secondary-btn" type="button">
+              テスト音声を追加して試す
+            </button>
+            <button id="libCloudGuideBtn" class="cloud-guide-trigger" type="button">
+              クラウドから取り込む手順を見る
+            </button>
+          </div>
+        </section>
+
+        <!-- ================= SETTINGS VIEW ================= -->
+        <section id="viewSettings" class="view-panel settings-panel" aria-label="設定">
+          <div class="settings-group">
+            <h2 class="settings-group-title">再生コントロール</h2>
+
+            <div class="setting-row">
+              <div class="setting-label">スキップ秒数（戻し／進み）</div>
+              <p class="setting-desc">英語の聞き返しには 5秒 がおすすめです。</p>
+              <div class="segmented" role="group" aria-label="スキップ秒数">
+                <button class="segmented-btn tabular" type="button" data-skip="3">3秒</button>
+                <button class="segmented-btn tabular" type="button" data-skip="5">5秒</button>
+                <button class="segmented-btn tabular" type="button" data-skip="10">10秒</button>
+                <button class="segmented-btn tabular" type="button" data-skip="15">15秒</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-label">iPhoneロック画面の左右ボタン</div>
+              <p class="setting-desc">
+                アプリ画面では常に「スキップ」と「曲送り戻し」の両方を使えます。ロック画面では枠が2つのため、お好みの役割を切り替えられます。
+              </p>
+              <div class="segmented" role="group" aria-label="ロック画面ボタンの役割">
+                <button class="segmented-btn" type="button" data-lockmode="skip">秒スキップ</button>
+                <button class="segmented-btn" type="button" data-lockmode="track">曲送り / 戻し</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-label">外観テーマ</div>
+              <div class="segmented" role="group" aria-label="外観テーマ">
+                <button class="segmented-btn" type="button" data-theme-opt="auto">自動</button>
+                <button class="segmented-btn" type="button" data-theme-opt="light">ライト</button>
+                <button class="segmented-btn" type="button" data-theme-opt="dark">ダーク</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h2 class="settings-group-title">端末内ストレージ（オフライン保存）</h2>
+            <div class="storage-stats tabular">
+              <div class="storage-stat">
+                <div id="statPlaylists" class="storage-stat-val">0</div>
+                <div class="storage-stat-label">プレイリスト</div>
+              </div>
+              <div class="storage-stat">
+                <div id="statTracks" class="storage-stat-val">0</div>
+                <div class="storage-stat-label">保存トラック</div>
+              </div>
+              <div class="storage-stat">
+                <div id="statSize" class="storage-stat-val">0 B</div>
+                <div class="storage-stat-label">音声合計</div>
+              </div>
+            </div>
+
+            <div class="persist-row">
+              <span>データ保護状態</span>
+              <span id="persistBadge" class="status-badge">確認中...</span>
+            </div>
+
+            <p class="setting-desc">
+              音声ファイルはすべてこの端末内（IndexedDB）のみに保存され、外部サーバーへ送信されません。iPhoneでは Safari の共有メニューから<strong>「ホーム画面に追加」</strong>して使うと、7日間の自動削除を防げます。
+            </p>
+          </div>
+
+          <div class="settings-group">
+            <h2 class="settings-group-title">Google Drive / OneDrive / pCloud からの取り込み手順</h2>
+            <ol class="guide-steps">
+              <li class="guide-step">
+                <span class="guide-step-num">1</span>
+                <span>iPhoneに <strong>Google Drive / OneDrive / pCloud</strong> の公式アプリを入れてログインします。</span>
+              </li>
+              <li class="guide-step">
+                <span class="guide-step-num">2</span>
+                <span>iPhone標準の<strong>「ファイル」</strong>アプリを開き、「ブラウズ」→ 右上の「…」→「編集」から各クラウドを <strong>ON</strong> にします（初回のみ）。</span>
+              </li>
+              <li class="guide-step">
+                <span class="guide-step-num">3</span>
+                <span>EchoPocket の<strong>「音声を追加」</strong>または<strong>「ZIP一括追加」</strong>を押すと各クラウドが表示されるので、MP3/M4A や教材フォルダの ZIP を選んで取り込めます。</span>
+              </li>
+            </ol>
+          </div>
+
+          <div class="settings-group">
+            <h2 class="settings-group-title">データ管理</h2>
+            <div class="settings-actions">
+              <button id="btnSettingsDemo" class="secondary-btn" type="button">テスト音声を追加</button>
+              <button id="btnClearAllData" class="secondary-btn danger-btn" type="button">すべての保存データを削除</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Mini Player (mobile Library/Settings views) -->
+      <div id="miniPlayer" class="mini-player" hidden>
+        <div class="mini-player-progress">
+          <div id="miniProgressFill" class="mini-player-progress-fill"></div>
+        </div>
+        <button id="miniInfoBtn" class="mini-info-btn" type="button">
+          <div id="miniTitle" class="mini-title">トラック名</div>
+          <div id="miniSub" class="mini-sub tabular">0:00 / 0:00</div>
+        </button>
+        <div class="mini-controls">
+          <button id="miniSkipBack" class="mini-btn" type="button" aria-label="5秒戻す">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
+          <button id="miniPlayPause" class="mini-btn mini-play-btn" type="button" aria-label="再生・一時停止">
+            <svg id="miniIconPlay" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M7.5 5.14a1.2 1.2 0 0 1 1.84-1.02l10.2 6.86a1.2 1.2 0 0 1 0 2l-10.2 6.86A1.2 1.2 0 0 1 7.5 18.8V5.14Z" />
+            </svg>
+            <svg id="miniIconPause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" hidden>
+              <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
+              <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom Navigation Tab Bar -->
+      <nav id="tabBar" class="tab-bar" aria-label="メインナビゲーション">
+        <button class="tab-btn is-active" type="button" data-tab="player">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <polygon points="10 8.5 16 12 10 15.5" fill="currentColor" stroke="none" />
+          </svg>
+          <span>再生中</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="library">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 6h16M4 12h16M4 18h10" />
+          </svg>
+          <span>ライブラリ</span>
+        </button>
+        <button class="tab-btn" type="button" data-tab="settings">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+          <span>設定</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- ================= BOTTOM SHEETS / MODALS ================= -->
+
+    <!-- Speed Picker Sheet -->
+    <div id="speedSheet" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="speedSheetTitle">
+        <div class="sheet-header">
+          <h3 id="speedSheetTitle" class="sheet-title">再生速度</h3>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+
+        <div class="fine-speed-row">
+          <button id="speedDecBtn" class="secondary-btn tabular" type="button" style="min-height: 40px; padding: 0 14px">
+            -0.05x
+          </button>
+          <span id="fineSpeedVal" class="fine-speed-val tabular">1.00x</span>
+          <button id="speedIncBtn" class="secondary-btn tabular" type="button" style="min-height: 40px; padding: 0 14px">
+            +0.05x
+          </button>
+        </div>
+
+        <div class="speed-grid tabular">
+          <button class="choice-btn" type="button" data-rate="0.5">0.5x</button>
+          <button class="choice-btn" type="button" data-rate="0.75">0.75x</button>
+          <button class="choice-btn" type="button" data-rate="0.85">0.85x</button>
+          <button class="choice-btn" type="button" data-rate="1">1.0x</button>
+          <button class="choice-btn" type="button" data-rate="1.15">1.15x</button>
+          <button class="choice-btn" type="button" data-rate="1.25">1.25x</button>
+          <button class="choice-btn" type="button" data-rate="1.5">1.5x</button>
+          <button class="choice-btn" type="button" data-rate="1.75">1.75x</button>
+          <button class="choice-btn" type="button" data-rate="2">2.0x</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sleep Timer Sheet -->
+    <div id="sleepSheet" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sleepSheetTitle">
+        <div class="sheet-header">
+          <h3 id="sleepSheetTitle" class="sheet-title">スリープタイマー</h3>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+        <div class="speed-grid tabular">
+          <button class="choice-btn" type="button" data-sleep="off">OFF</button>
+          <button class="choice-btn" type="button" data-sleep="5">5分</button>
+          <button class="choice-btn" type="button" data-sleep="10">10分</button>
+          <button class="choice-btn" type="button" data-sleep="15">15分</button>
+          <button class="choice-btn" type="button" data-sleep="30">30分</button>
+          <button class="choice-btn" type="button" data-sleep="45">45分</button>
+          <button class="choice-btn" type="button" data-sleep="60">60分</button>
+          <button class="choice-btn" type="button" data-sleep="end-of-track" style="grid-column: span 2">
+            このトラックの終了後
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Playlist Create / Rename Sheet -->
+    <div id="playlistModal" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="playlistModalTitle">
+        <div class="sheet-header">
+          <h3 id="playlistModalTitle" class="sheet-title">新しいプレイリスト</h3>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+        <form id="playlistForm" style="display: flex; flex-direction: column; gap: 14px">
+          <input
+            id="playlistNameInput"
+            class="text-input"
+            type="text"
+            maxlength="80"
+            placeholder="例：DUO 3.0、TOEIC 公式問題集"
+            required
+          />
+          <div class="sheet-footer">
+            <button class="secondary-btn" type="button" data-close-sheet>キャンセル</button>
+            <button id="playlistFormSubmit" class="primary-btn" type="submit">保存</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Playlist Menu Sheet -->
+    <div id="playlistMenuSheet" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="playlistMenuTitle">
+        <div class="sheet-header">
+          <h3 id="playlistMenuTitle" class="sheet-title">プレイリスト操作</h3>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 10px">
+          <button id="menuRenamePlaylist" class="secondary-btn" type="button">名前を変更する</button>
+          <button id="menuSortPlaylist" class="secondary-btn" type="button">ファイル名順（自然順）に並べる</button>
+          <button id="menuDeletePlaylist" class="secondary-btn danger-btn" type="button">このプレイリストを削除</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cloud Import Guide Sheet -->
+    <div id="cloudGuideSheet" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="cloudGuideTitle">
+        <div class="sheet-header">
+          <h3 id="cloudGuideTitle" class="sheet-title">クラウドからの取り込み手順</h3>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+        <ol class="guide-steps">
+          <li class="guide-step">
+            <span class="guide-step-num">1</span>
+            <span>iPhoneに <strong>Google Drive / OneDrive / pCloud</strong> アプリをインストールしてログインしておきます。</span>
+          </li>
+          <li class="guide-step">
+            <span class="guide-step-num">2</span>
+            <span>iPhone標準の<strong>「ファイル」</strong>アプリ →「ブラウズ」→ 右上の「…」→「編集」で各クラウドを <strong>ON</strong> にします。</span>
+          </li>
+          <li class="guide-step">
+            <span class="guide-step-num">3</span>
+            <span>「音声を追加」で複数ファイルを選択、または教材フォルダをまとめた <strong>ZIPファイル</strong> を「ZIP一括追加」から選ぶと自動でプレイリスト化されます。</span>
+          </li>
+        </ol>
+        <button class="primary-btn" type="button" data-close-sheet>わかりました</button>
+      </div>
+    </div>
+
+    <!-- Import Progress Modal -->
+    <div id="importProgressModal" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="importProgressTitle">
+        <h3 id="importProgressTitle" class="sheet-title">音声を取り込んでいます...</h3>
+        <div class="progress-bar-track">
+          <div id="importProgressFill" class="progress-bar-fill"></div>
+        </div>
+        <p id="importProgressDetail" class="progress-detail tabular">準備中...</p>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>

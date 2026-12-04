@@ -1,0 +1,26 @@
+{
+  "name": "EchoPocket — 英語音声プレイヤー",
+  "short_name": "EchoPocket",
+  "description": "クラウドの英語学習音声をiPhoneに保存してオフライン再生するシンプルPWAプレイヤー",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#121210",
+  "theme_color": "#F6F4EF",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

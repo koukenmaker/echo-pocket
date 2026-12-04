@@ -1,0 +1,11 @@
+{
+  "name": "echo-pocket",
+  "version": "1.0.0",
+  "description": "Offline-first PWA English audio player for iPhone (import from Google Drive / OneDrive / pCloud via iOS Files & ZIP)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}
