@@ -41,10 +41,12 @@ export class AudioPlayerController extends EventTarget {
     this.usedSwUrl = false;
     this.fallbackTried = false;
     this.pendingSeekTime = null;
+    this._pendingSeekAttempts = 0;
     this.lastPersistTs = 0;
     this._loadToken = 0;
     this._sourceTrackId = null;
     this._wantAutoplay = false;
+    this._swappingSource = false;
 
     // A-B Repeat state
     this.ab = { a: null, b: null, active: false };
@@ -67,6 +69,34 @@ export class AudioPlayerController extends EventTarget {
     this.dispatchEvent(new CustomEvent(type, { detail }));
   }
 
+  _applyPendingSeek() {
+    if (
+      this.pendingSeekTime === null ||
+      !this.currentTrack ||
+      this._sourceTrackId !== this.currentTrack.id
+    ) {
+      return false;
+    }
+    const a = this.audio;
+    const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : this.getDuration();
+    const target =
+      dur > 0
+        ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25))
+        : Math.max(0, this.pendingSeekTime);
+    this.pendingSeekTime = target;
+    try {
+      a.currentTime = target;
+      if (target <= 1.5 || Math.abs(a.currentTime - target) <= 1.5) {
+        this.pendingSeekTime = null;
+        this._pendingSeekAttempts = 0;
+        return true;
+      }
+    } catch {
+      // Keep pendingSeekTime so we can retry once media becomes seekable
+    }
+    return false;
+  }
+
   _bindAudioEvents() {
     const a = this.audio;
 
@@ -75,19 +105,7 @@ export class AudioPlayerController extends EventTarget {
       const dur = Number.isFinite(a.duration) ? a.duration : 0;
 
       // Apply pending resume position cleanly after metadata loads (critical for iOS Safari)
-      if (this.pendingSeekTime !== null) {
-        const target = dur > 0 ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25)) : Math.max(0, this.pendingSeekTime);
-        try {
-          a.currentTime = target;
-          if (target <= 1.5 || Math.abs(a.currentTime - target) <= 1.5) {
-            this.pendingSeekTime = null;
-          } else {
-            this.pendingSeekTime = target;
-          }
-        } catch {
-          this.pendingSeekTime = target;
-        }
-      }
+      this._applyPendingSeek();
 
       this._applyPlaybackRateToElement();
 
@@ -111,11 +129,30 @@ export class AudioPlayerController extends EventTarget {
       this._emit('time', this.getSnapshot());
     });
 
+    a.addEventListener('playing', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
+      if (this.pendingSeekTime !== null && this._pendingSeekAttempts < 3) {
+        this._pendingSeekAttempts += 1;
+        this._applyPendingSeek();
+      }
+    });
+
     a.addEventListener('timeupdate', () => {
       if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
       if (this._checkTimedSleepExpiry()) return;
-      if (!a.paused && this.pendingSeekTime !== null && a.currentTime > 0) {
-        this.pendingSeekTime = null;
+      if (!a.paused && this.pendingSeekTime !== null) {
+        const target = this.pendingSeekTime;
+        if (target <= 1.5 || Math.abs(a.currentTime - target) <= 1.5) {
+          this.pendingSeekTime = null;
+          this._pendingSeekAttempts = 0;
+        } else if (this._pendingSeekAttempts < 3) {
+          this._pendingSeekAttempts += 1;
+          this._applyPendingSeek();
+        } else {
+          // Stop retrying on streams that refuse seeking so time display recovers
+          this.pendingSeekTime = null;
+          this._pendingSeekAttempts = 0;
+        }
       }
       this._checkABLoop();
       this._emit('time', this.getSnapshot());
@@ -128,24 +165,33 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('play', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
       this._wantAutoplay = false;
       this._applyPlaybackRateToElement();
       this._startABWatcher();
       this._updateMediaSessionPlaybackState('playing');
       this._updateMediaSessionPosition();
-      if (this.currentTrack) {
-        db.recordPlayHistory(this.currentTrack.id)
-          .then(() => this._emit('historychange', { trackId: this.currentTrack?.id }))
-          .catch(() => {});
-      }
+      const trackId = this.currentTrack.id;
+      db.recordPlayHistory(trackId)
+        .then(() => {
+          if (this.currentTrack?.id === trackId) {
+            this._emit('historychange', { trackId });
+          }
+        })
+        .catch(() => {});
       this._emit('state', this.getSnapshot());
     });
 
     a.addEventListener('pause', () => {
       this._stopABWatcher();
-      this._wantAutoplay = false;
+      if (!this._swappingSource && a.readyState >= 1) {
+        this._wantAutoplay = false;
+      }
       if (!this.currentTrack) {
         this._updateMediaSessionPlaybackState('none');
+        return;
+      }
+      if (this._sourceTrackId !== this.currentTrack.id) {
         return;
       }
       this.persistCurrentPosition();
@@ -161,6 +207,7 @@ export class AudioPlayerController extends EventTarget {
         Math.abs(a.currentTime - this.pendingSeekTime) <= 1.5
       ) {
         this.pendingSeekTime = null;
+        this._pendingSeekAttempts = 0;
       }
       this.persistCurrentPosition();
       this._updateMediaSessionPosition();
@@ -168,6 +215,7 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('ended', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
       this._stopABWatcher();
       this._handleTrackEnded();
     });
@@ -499,6 +547,7 @@ export class AudioPlayerController extends EventTarget {
     this._sourceTrackId = null;
     this._wantAutoplay = false;
     this.pendingSeekTime = null;
+    this._pendingSeekAttempts = 0;
     this.usedSwUrl = false;
     this.fallbackTried = false;
     this.playlist = null;
@@ -507,10 +556,15 @@ export class AudioPlayerController extends EventTarget {
     this.currentTrack = null;
     this.clearAB();
     this.cancelSleepTimer();
-    this.audio.pause();
-    this.audio.removeAttribute('src');
-    this.audio.load();
-    this._revokeObjectUrl();
+    this._swappingSource = true;
+    try {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      this._revokeObjectUrl();
+    } finally {
+      this._swappingSource = false;
+    }
     this._updateMediaSessionMetadata();
     this._updateMediaSessionPlaybackState('none');
     this._emit('state', this.getSnapshot());
@@ -553,6 +607,7 @@ export class AudioPlayerController extends EventTarget {
     this.currentIndex = idx;
     this.currentTrack = nextTrack;
     this.pendingSeekTime = seekTime;
+    this._pendingSeekAttempts = 0;
     this.clearAB();
 
     if (prevPersistPromise) {
@@ -587,6 +642,7 @@ export class AudioPlayerController extends EventTarget {
   ) {
     if (loadToken !== this._loadToken) return false;
     this.pendingSeekTime = seekTime;
+    this._pendingSeekAttempts = 0;
     this.fallbackTried = forceBlobFallback;
     this._wantAutoplay = Boolean(autoplay);
 
@@ -603,8 +659,13 @@ export class AudioPlayerController extends EventTarget {
       const oldObjectUrl = this.objectUrl;
       this.objectUrl = null;
       this._sourceTrackId = track.id;
-      this.audio.src = url;
-      this.audio.load();
+      this._swappingSource = true;
+      try {
+        this.audio.src = url;
+        this.audio.load();
+      } finally {
+        this._swappingSource = false;
+      }
       if (oldObjectUrl) {
         URL.revokeObjectURL(oldObjectUrl);
       }
@@ -613,6 +674,21 @@ export class AudioPlayerController extends EventTarget {
       const rec = await db.getAudioBlobRecord(track.id);
       if (loadToken !== this._loadToken) return false;
       if (!rec || !rec.blob) {
+        this._swappingSource = true;
+        this._sourceTrackId = null;
+        this._wantAutoplay = false;
+        this.pendingSeekTime = null;
+        this._pendingSeekAttempts = 0;
+        try {
+          this.audio.pause();
+          this.audio.removeAttribute('src');
+          this.audio.load();
+          this._revokeObjectUrl();
+        } finally {
+          this._swappingSource = false;
+        }
+        this._updateMediaSessionPlaybackState('paused');
+        this._emit('state', this.getSnapshot());
         this._emit('error', { message: '音声データが見つかりませんでした。' });
         return false;
       }
@@ -627,8 +703,13 @@ export class AudioPlayerController extends EventTarget {
       const oldObjectUrl = this.objectUrl;
       this.objectUrl = nextUrl;
       this._sourceTrackId = track.id;
-      this.audio.src = nextUrl;
-      this.audio.load();
+      this._swappingSource = true;
+      try {
+        this.audio.src = nextUrl;
+        this.audio.load();
+      } finally {
+        this._swappingSource = false;
+      }
       if (oldObjectUrl && oldObjectUrl !== nextUrl) {
         URL.revokeObjectURL(oldObjectUrl);
       }
@@ -637,6 +718,9 @@ export class AudioPlayerController extends EventTarget {
     this._applyPlaybackRateToElement();
 
     if (autoplay) {
+      if (this.audio.readyState >= 1) {
+        this._applyPendingSeek();
+      }
       try {
         await this.audio.play();
       } catch (err) {
@@ -661,24 +745,8 @@ export class AudioPlayerController extends EventTarget {
 
   async play() {
     if (!this.currentTrack) return;
-    if (
-      this.pendingSeekTime !== null &&
-      this.audio.readyState >= 1 &&
-      this._sourceTrackId === this.currentTrack.id
-    ) {
-      const dur = this.getDuration();
-      const target =
-        dur > 0
-          ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25))
-          : Math.max(0, this.pendingSeekTime);
-      try {
-        this.audio.currentTime = target;
-        if (target <= 1.5 || Math.abs(this.audio.currentTime - target) <= 1.5) {
-          this.pendingSeekTime = null;
-        }
-      } catch {
-        // retry after metadata loads
-      }
+    if (this.audio.readyState >= 1) {
+      this._applyPendingSeek();
     }
     this._applyPlaybackRateToElement();
     try {
@@ -691,6 +759,7 @@ export class AudioPlayerController extends EventTarget {
   }
 
   pause() {
+    this._wantAutoplay = false;
     this.audio.pause();
   }
 
@@ -707,10 +776,15 @@ export class AudioPlayerController extends EventTarget {
     if (!this.currentTrack) return;
     const dur = this.getDuration();
     const target = dur > 0 ? clamp(seconds, 0, dur) : Math.max(0, seconds);
+    this._pendingSeekAttempts = 0;
     if (this.audio.readyState >= 1 && this._sourceTrackId === this.currentTrack.id) {
       try {
         this.audio.currentTime = target;
-        this.pendingSeekTime = null;
+        if (target <= 1.5 || Math.abs(this.audio.currentTime - target) <= 1.5) {
+          this.pendingSeekTime = null;
+        } else {
+          this.pendingSeekTime = target;
+        }
       } catch {
         this.pendingSeekTime = target;
       }
@@ -737,7 +811,7 @@ export class AudioPlayerController extends EventTarget {
 
   async prevTrack({ forcePrevious = false } = {}) {
     if (!this.currentTrack || this.tracks.length === 0) return;
-    const wasPlaying = !this.audio.paused;
+    const wasPlaying = !this.audio.paused || this._wantAutoplay;
 
     // Standard iOS audio UX: if > 3s into track, first tap restarts current track
     if (!forcePrevious && this.getCurrentTime() > 3) {
@@ -766,7 +840,7 @@ export class AudioPlayerController extends EventTarget {
 
   async nextTrack({ autoAdvance = false } = {}) {
     if (!this.currentTrack || this.tracks.length === 0) return false;
-    const wasPlaying = autoAdvance || !this.audio.paused;
+    const wasPlaying = autoAdvance || !this.audio.paused || this._wantAutoplay;
 
     let nextIdx = this.currentIndex + 1;
     if (nextIdx >= this.tracks.length) {
@@ -804,9 +878,17 @@ export class AudioPlayerController extends EventTarget {
           this.tracks[this.currentIndex] = this.currentTrack;
         }
         await db.updateTrackMeta(finishedTrack.id, { position: 0 }).catch(() => {});
+        await db
+          .saveLastPlayback({
+            playlistId: this.playlist?.id,
+            trackId: finishedTrack.id,
+            position: 0,
+          })
+          .catch(() => {});
         if (token !== this._loadToken || !this.currentTrack) return;
       }
       this.cancelSleepTimer();
+      this._updateMediaSessionPlaybackState('paused');
       this._emit('notice', { message: 'スリープタイマーにより再生を停止しました' });
       this._emit('state', this.getSnapshot());
       return;
