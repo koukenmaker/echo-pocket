@@ -29,8 +29,17 @@ let dbPromise = null;
 export function openDatabase() {
   if (dbPromise) return dbPromise;
 
-  dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  let settledSyncError = false;
+  let promise;
+  promise = new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      settledSyncError = true;
+      reject(err);
+      return;
+    }
 
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
@@ -53,21 +62,31 @@ export function openDatabase() {
       const db = req.result;
       db.onversionchange = () => {
         db.close();
-        dbPromise = null;
+        if (dbPromise === promise) dbPromise = null;
       };
       db.onclose = () => {
-        dbPromise = null;
+        if (dbPromise === promise) dbPromise = null;
       };
       resolve(db);
     };
 
     req.onerror = () => {
-      dbPromise = null;
+      if (dbPromise === promise) dbPromise = null;
       reject(req.error || new Error('IndexedDBを開けませんでした。'));
+    };
+
+    req.onblocked = () => {
+      if (dbPromise === promise) dbPromise = null;
+      reject(
+        new Error('データベースが他の画面で使用中です。しばらくしてから再試行してください。')
+      );
     };
   });
 
-  return dbPromise;
+  if (!settledSyncError) {
+    dbPromise = promise;
+  }
+  return promise;
 }
 
 function isStaleDbError(err) {
@@ -81,12 +100,24 @@ function isStaleDbError(err) {
 }
 
 async function withDbRetry(operation) {
+  let openedPromise = null;
+  let openedDb = null;
   try {
-    const db = await openDatabase();
-    return await operation(db);
+    openedPromise = openDatabase();
+    openedDb = await openedPromise;
+    return await operation(openedDb);
   } catch (err) {
     if (!isStaleDbError(err)) throw err;
-    dbPromise = null;
+    if (openedDb) {
+      try {
+        openedDb.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (dbPromise === openedPromise) {
+      dbPromise = null;
+    }
     const freshDb = await openDatabase();
     return operation(freshDb);
   }
@@ -98,9 +129,30 @@ function runTx(storeNames, mode, executor) {
       new Promise((resolve, reject) => {
         const tx = db.transaction(storeNames, mode);
         let result;
-        tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error || new Error('データベース操作に失敗しました。'));
-        tx.onabort = () => reject(tx.error || new Error('データベース操作が中断されました。'));
+        let lastRequestError = null;
+        let settled = false;
+
+        const settleResolve = (val) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const settleReject = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        tx.oncomplete = () => settleResolve(result);
+        tx.onerror = (event) => {
+          const reqErr = event?.target?.error || tx.error;
+          if (reqErr) lastRequestError = reqErr;
+        };
+        tx.onabort = () => {
+          settleReject(
+            tx.error || lastRequestError || new Error('データベース操作が中断されました。')
+          );
+        };
         try {
           const maybePromise = executor(tx, (val) => {
             result = val;
@@ -111,21 +163,23 @@ function runTx(storeNames, mode, executor) {
                 if (val !== undefined) result = val;
               })
               .catch((err) => {
+                lastRequestError = err;
                 try {
                   tx.abort();
                 } catch {
                   // ignore
                 }
-                reject(err);
+                settleReject(err);
               });
           }
         } catch (err) {
+          lastRequestError = err;
           try {
             tx.abort();
           } catch {
             // ignore
           }
-          reject(err);
+          settleReject(err);
         }
       })
   );
@@ -208,22 +262,22 @@ export async function createPlaylist(name, parentId = null) {
 export async function renamePlaylist(playlistId, newName) {
   const trimmed = (newName || '').trim();
   if (!trimmed) return null;
-  let updated = null;
-  await runTx('playlists', 'readwrite', (tx) => {
+  return runTx('playlists', 'readwrite', (tx, setResult) => {
+    setResult(null);
     const store = tx.objectStore('playlists');
     const req = store.get(playlistId);
     req.onsuccess = () => {
       if (!req.result) return;
-      updated = {
+      const updated = {
         ...req.result,
         parentId: req.result.parentId ?? null,
         name: trimmed,
         updatedAt: Date.now(),
       };
       store.put(updated);
+      setResult(updated);
     };
   });
-  return updated;
 }
 
 /**
@@ -353,21 +407,21 @@ export async function moveFolder(folderId, targetParentId) {
   const normalizedTarget =
     !targetParentId || targetParentId === ROOT_FOLDER_ID ? null : targetParentId;
 
-  let updated = null;
-  await runTx('playlists', 'readwrite', (tx) => {
+  return runTx('playlists', 'readwrite', (tx, setResult) => {
+    setResult(null);
     const store = tx.objectStore('playlists');
     const req = store.get(folderId);
     req.onsuccess = () => {
       if (!req.result) return;
-      updated = {
+      const updated = {
         ...req.result,
         parentId: normalizedTarget,
         updatedAt: Date.now(),
       };
       store.put(updated);
+      setResult(updated);
     };
   });
-  return updated;
 }
 
 /**
@@ -380,17 +434,20 @@ export async function moveTracks(trackIds, targetFolderId) {
 
   const targetKey = !targetFolderId || targetFolderId === ROOT_FOLDER_ID ? ROOT_FOLDER_ID : targetFolderId;
   const existingDest = await listTracksByPlaylist(targetKey);
-  let nextOrder = existingDest.length;
-  let movedCount = 0;
+  const baseOrder = existingDest.length;
 
-  await runTx(['tracks', 'playlists'], 'readwrite', (tx) => {
+  const movedCount = await runTx(['tracks', 'playlists'], 'readwrite', (tx, setResult) => {
+    let nextOrder = baseOrder;
+    let moved = 0;
+    setResult(0);
     const trackStore = tx.objectStore('tracks');
     ids.forEach((id) => {
       const req = trackStore.get(id);
       req.onsuccess = () => {
         if (!req.result) return;
         if (req.result.playlistId === targetKey) return;
-        movedCount += 1;
+        moved += 1;
+        setResult(moved);
         trackStore.put({
           ...req.result,
           playlistId: targetKey,
@@ -607,17 +664,17 @@ export async function addTrackWithBlob({
 }
 
 export async function updateTrackMeta(trackId, patch) {
-  let updated = null;
-  await runTx('tracks', 'readwrite', (tx) => {
+  return runTx('tracks', 'readwrite', (tx, setResult) => {
+    setResult(null);
     const store = tx.objectStore('tracks');
     const req = store.get(trackId);
     req.onsuccess = () => {
       if (!req.result) return;
-      updated = { ...req.result, ...patch };
+      const updated = { ...req.result, ...patch };
       store.put(updated);
+      setResult(updated);
     };
   });
-  return updated;
 }
 
 export async function deleteTrack(trackId) {
@@ -637,22 +694,22 @@ export async function deleteTrack(trackId) {
 // --- Favorites & Playback History (up to 5 recent tracks) ---
 
 export async function toggleTrackFavorite(trackId) {
-  let updated = null;
-  await runTx('tracks', 'readwrite', (tx) => {
+  return runTx('tracks', 'readwrite', (tx, setResult) => {
+    setResult(null);
     const store = tx.objectStore('tracks');
     const req = store.get(trackId);
     req.onsuccess = () => {
       if (!req.result) return;
       const nextFav = !req.result.favorite;
-      updated = {
+      const updated = {
         ...req.result,
         favorite: nextFav,
         favoritedAt: nextFav ? Date.now() : null,
       };
       store.put(updated);
+      setResult(updated);
     };
   });
-  return updated;
 }
 
 export async function listFavoriteTracks() {

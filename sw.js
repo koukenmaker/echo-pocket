@@ -54,10 +54,29 @@ self.addEventListener('activate', (event) => {
 
 let swDbPromise = null;
 
+function isStaleSwDbError(err) {
+  const name = err?.name || '';
+  const msg = String(err?.message || '');
+  return (
+    name === 'InvalidStateError' ||
+    name === 'UnknownError' ||
+    /closing|closed|connection|lost|terminated/i.test(msg)
+  );
+}
+
 function openSwDb() {
   if (swDbPromise) return swDbPromise;
-  swDbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  let settledSyncError = false;
+  let promise;
+  promise = new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      settledSyncError = true;
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
       if (!db.objectStoreNames.contains('playlists')) {
@@ -78,36 +97,76 @@ function openSwDb() {
       const db = req.result;
       db.onversionchange = () => {
         db.close();
-        swDbPromise = null;
+        if (swDbPromise === promise) swDbPromise = null;
       };
       db.onclose = () => {
-        swDbPromise = null;
+        if (swDbPromise === promise) swDbPromise = null;
       };
       resolve(db);
     };
     req.onerror = () => {
-      swDbPromise = null;
+      if (swDbPromise === promise) swDbPromise = null;
       reject(req.error);
     };
+    req.onblocked = () => {
+      if (swDbPromise === promise) swDbPromise = null;
+      reject(new Error('Service Worker IndexedDB open blocked'));
+    };
   });
-  return swDbPromise;
+  if (!settledSyncError) {
+    swDbPromise = promise;
+  }
+  return promise;
 }
 
 async function readAudioRecord(trackId) {
-  const attempt = async () => {
-    const db = await openSwDb();
-    return new Promise((resolve, reject) => {
+  const attempt = (db) =>
+    new Promise((resolve, reject) => {
       const tx = db.transaction('blobs', 'readonly');
+      let settled = false;
+      let lastErr = null;
+      const doneResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const doneReject = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
       const req = tx.objectStore('blobs').get(trackId);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => doneResolve(req.result || null);
+      req.onerror = () => {
+        lastErr = req.error;
+      };
+      tx.onabort = () => doneReject(tx.error || lastErr || new Error('SW DB transaction aborted'));
+      tx.onerror = (event) => {
+        const err = event?.target?.error || tx.error;
+        if (err) lastErr = err;
+      };
     });
-  };
+
+  let openedPromise = null;
+  let openedDb = null;
   try {
-    return await attempt();
-  } catch {
-    swDbPromise = null;
-    return attempt();
+    openedPromise = openSwDb();
+    openedDb = await openedPromise;
+    return await attempt(openedDb);
+  } catch (err) {
+    if (!isStaleSwDbError(err)) throw err;
+    if (openedDb) {
+      try {
+        openedDb.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (swDbPromise === openedPromise) {
+      swDbPromise = null;
+    }
+    const freshDb = await openSwDb();
+    return attempt(freshDb);
   }
 }
 
