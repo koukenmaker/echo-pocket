@@ -126,7 +126,7 @@ test('Issue #13: scrubber ArrowRight does not bubble to document and double-skip
   assert.equal(audio.currentTime, 15, `Expected single 5s skip to 15s, got ${audio.currentTime}s`);
 });
 
-test('Issue #13: desktop touch on Player scrubber is not hijacked by Library swipe, and root left-edge touch does not preventDefault', async () => {
+test('Issue #13 / iOS bezel guard: desktop scrubber is not hijacked, and mobile left-edge blocks iOS white-screen back even at root folder', async () => {
   // 1. Desktop 2-column mode: touchmove on #scrubberWrap must NOT translate #foldersModePane
   const desktopApp = await mountAppForTest({ desktop: true });
   const scrubber = desktopApp.els('scrubberWrap');
@@ -149,25 +149,67 @@ test('Issue #13: desktop touch on Player scrubber is not hijacked by Library swi
     `Touching #scrubberWrap on desktop must not drag library pane; got transform="${pane.style.transform}"`
   );
 
-  // 2. Mobile root folder in folders mode: left-edge touchstart (x=8) must NOT preventDefault
+  // 2. Mobile root folder (no parent to go back to): left-edge touchstart (x=8, x=22) MUST preventDefault
+  //    so iOS WebKit's native edge swipe never slides in a blank white history snapshot.
   const mobileApp = await mountAppForTest({ desktop: false });
-  // Switch to library tab at root folder
   mobileApp.doc.querySelectorAll('.tab-btn').find((b) => b.dataset.tab === 'library').click();
   await mobileApp.flush(20);
 
-  let rootEdgePrevented = false;
+  for (const x of [8, 22]) {
+    let prevented = false;
+    mobileApp.els('folderList').dispatchEvent({
+      type: 'touchstart',
+      bubbles: true,
+      touches: [{ clientX: x, clientY: 120 }],
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    assert.equal(
+      prevented,
+      true,
+      `Mobile root-folder left-edge touchstart (x=${x}) must call preventDefault to block iOS white-screen back`
+    );
+  }
+
+  // 3. Mobile non-edge touch (x=60) and interactive edge controls (.tab-bar) must NOT preventDefault
+  let nonEdgePrevented = false;
   mobileApp.els('folderList').dispatchEvent({
     type: 'touchstart',
     bubbles: true,
-    touches: [{ clientX: 8, clientY: 120 }],
+    touches: [{ clientX: 60, clientY: 120 }],
     preventDefault() {
-      rootEdgePrevented = true;
+      nonEdgePrevented = true;
+    },
+  });
+  assert.equal(nonEdgePrevented, false, 'Non-edge touch (x=60) must not preventDefault');
+
+  let tabBarPrevented = false;
+  mobileApp.els('tabBar').dispatchEvent({
+    type: 'touchstart',
+    bubbles: true,
+    touches: [{ clientX: 8, clientY: 700 }],
+    preventDefault() {
+      tabBarPrevented = true;
+    },
+  });
+  assert.equal(tabBarPrevented, false, 'Touching .tab-bar left edge must not preventDefault');
+
+  // 4. Mobile Player tab left-edge touchstart must also guard against iOS white-screen back
+  mobileApp.doc.querySelectorAll('.tab-btn').find((b) => b.dataset.tab === 'player').click();
+  let playerEdgePrevented = false;
+  mobileApp.els('viewPlayer').dispatchEvent({
+    type: 'touchstart',
+    bubbles: true,
+    touches: [{ clientX: 8, clientY: 200 }],
+    preventDefault() {
+      playerEdgePrevented = true;
     },
   });
   assert.equal(
-    rootEdgePrevented,
-    false,
-    'Root folder left-edge touchstart must not call preventDefault when right-swipe has no action'
+    playerEdgePrevented,
+    true,
+    'Mobile Player left-edge touchstart must also call preventDefault to block iOS white-screen back'
   );
 });
 
