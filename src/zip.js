@@ -17,6 +17,10 @@ const SIG_EOCD = 0x06054b50;
 const SIG_ZIP64_LOCATOR = 0x07064b50;
 const SIG_ZIP64_EOCD = 0x06064b50;
 
+const MAX_CENTRAL_DIR_BYTES = 64 * 1024 * 1024; // 64 MB sanity cap for CD table
+const MAX_ENTRY_UNCOMPRESSED_BYTES = 512 * 1024 * 1024; // 512 MB per audio entry cap
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
 const utf8Strict = new TextDecoder('utf-8', { fatal: true });
 const utf8Loose = new TextDecoder('utf-8');
 let shiftJisDecoder = null;
@@ -24,6 +28,13 @@ try {
   shiftJisDecoder = new TextDecoder('shift_jis');
 } catch {
   shiftJisDecoder = null;
+}
+
+function toSafeNumber(bigVal, errMessage) {
+  if (bigVal < 0n || bigVal > MAX_SAFE_BIGINT) {
+    throw new Error(errMessage || 'ZIPファイルが破損しているか不完全です。');
+  }
+  return Number(bigVal);
 }
 
 function decodeZipFilename(bytes, isUtf8Flag) {
@@ -40,9 +51,24 @@ function decodeZipFilename(bytes, isUtf8Flag) {
   }
 }
 
+function sanitizeZipPathSegments(rawPath) {
+  if (!rawPath || typeof rawPath !== 'string') return [];
+  const normalized = rawPath.replace(/\0/g, '').replace(/\\/g, '/');
+  const rawParts = normalized.split('/');
+  const out = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const seg = rawParts[i].trim().normalize('NFC');
+    if (!seg || seg === '.' || seg === '..') continue;
+    if (i === 0 && /^[A-Za-z]:$/.test(seg)) continue;
+    out.push(seg);
+  }
+  return out;
+}
+
 function shouldSkipPath(rawPath) {
-  if (!rawPath || rawPath.endsWith('/')) return true;
-  const normalized = rawPath.replace(/\\/g, '/');
+  if (!rawPath || typeof rawPath !== 'string') return true;
+  const normalized = rawPath.replace(/\0/g, '').replace(/\\/g, '/');
+  if (normalized.endsWith('/')) return true;
   const parts = normalized.split('/').filter(Boolean);
   if (parts.length === 0) return true;
   if (parts.some((p) => p === '__MACOSX')) return true;
@@ -54,25 +80,36 @@ function shouldSkipPath(rawPath) {
 }
 
 function parseZip64Extra(view, extraOffset, extraLen, values) {
+  if (extraOffset < 0 || extraOffset > view.byteLength) return;
   let pos = extraOffset;
-  const end = extraOffset + extraLen;
+  const end = Math.min(extraOffset + extraLen, view.byteLength);
   while (pos + 4 <= end) {
     const headerId = view.getUint16(pos, true);
     const dataSize = view.getUint16(pos + 2, true);
     pos += 4;
+    if (pos + dataSize > end) break;
     if (headerId === 0x0001) {
       let fieldPos = pos;
-      const fieldEnd = Math.min(pos + dataSize, end);
+      const fieldEnd = pos + dataSize;
       if (values.uncompressedSize === 0xffffffff && fieldPos + 8 <= fieldEnd) {
-        values.uncompressedSize = Number(view.getBigUint64(fieldPos, true));
+        values.uncompressedSize = toSafeNumber(
+          view.getBigUint64(fieldPos, true),
+          'ZIP64エントリサイズが不正です。'
+        );
         fieldPos += 8;
       }
       if (values.compressedSize === 0xffffffff && fieldPos + 8 <= fieldEnd) {
-        values.compressedSize = Number(view.getBigUint64(fieldPos, true));
+        values.compressedSize = toSafeNumber(
+          view.getBigUint64(fieldPos, true),
+          'ZIP64エントリサイズが不正です。'
+        );
         fieldPos += 8;
       }
       if (values.localHeaderOffset === 0xffffffff && fieldPos + 8 <= fieldEnd) {
-        values.localHeaderOffset = Number(view.getBigUint64(fieldPos, true));
+        values.localHeaderOffset = toSafeNumber(
+          view.getBigUint64(fieldPos, true),
+          'ZIP64エントリ位置が不正です。'
+        );
       }
       break;
     }
@@ -84,11 +121,12 @@ function parseZip64Extra(view, extraOffset, extraLen, values) {
  * Inspect a ZIP Blob/File and list supported audio entries (sorted naturally).
  */
 export async function listZipAudioEntries(zipBlob) {
-  if (!zipBlob || zipBlob.size < 22) {
+  if (!zipBlob || !Number.isFinite(zipBlob.size) || zipBlob.size < 22) {
     throw new Error('有効なZIPファイルではありません。');
   }
 
-  const tailSize = Math.min(zipBlob.size, 65557);
+  // 22B EOCD + up to 65535B comment + 20B ZIP64 EOCD Locator
+  const tailSize = Math.min(zipBlob.size, 65577);
   const tailOffsetInFile = zipBlob.size - tailSize;
   const tailBuf = await zipBlob.slice(tailOffsetInFile, zipBlob.size).arrayBuffer();
   const tailView = new DataView(tailBuf);
@@ -113,25 +151,42 @@ export async function listZipAudioEntries(zipBlob) {
   let totalEntries = tailView.getUint16(eocdPos + 10, true);
 
   // Check for ZIP64 End of Central Directory Locator right before EOCD
-  if (
-    (cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff) &&
-    eocdPos >= 20 &&
-    tailView.getUint32(eocdPos - 20, true) === SIG_ZIP64_LOCATOR
-  ) {
-    const zip64EocdOffset = Number(tailView.getBigUint64(eocdPos - 12, true));
-    if (zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= zipBlob.size) {
-      const z64Buf = await zipBlob.slice(zip64EocdOffset, zip64EocdOffset + 56).arrayBuffer();
-      const z64View = new DataView(z64Buf);
-      if (z64View.getUint32(0, true) === SIG_ZIP64_EOCD) {
-        totalEntries = Number(z64View.getBigUint64(32, true));
-        cdSize = Number(z64View.getBigUint64(40, true));
-        cdOffset = Number(z64View.getBigUint64(48, true));
+  const needsZip64 =
+    cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff;
+  if (needsZip64) {
+    let zip64Resolved = false;
+    if (eocdPos >= 20 && tailView.getUint32(eocdPos - 20, true) === SIG_ZIP64_LOCATOR) {
+      const zip64EocdOffset = toSafeNumber(
+        tailView.getBigUint64(eocdPos - 12, true),
+        'ZIP64のディレクトリ位置が不正です。'
+      );
+      if (zip64EocdOffset >= 0 && zip64EocdOffset + 56 <= zipBlob.size) {
+        const z64Buf = await zipBlob.slice(zip64EocdOffset, zip64EocdOffset + 56).arrayBuffer();
+        const z64View = new DataView(z64Buf);
+        if (z64View.byteLength >= 56 && z64View.getUint32(0, true) === SIG_ZIP64_EOCD) {
+          totalEntries = toSafeNumber(z64View.getBigUint64(32, true));
+          cdSize = toSafeNumber(z64View.getBigUint64(40, true));
+          cdOffset = toSafeNumber(z64View.getBigUint64(48, true));
+          zip64Resolved = true;
+        }
       }
+    }
+    if (!zip64Resolved) {
+      throw new Error('ZIP64のディレクトリ情報が破損しているか不完全です。');
     }
   }
 
-  if (cdOffset + cdSize > zipBlob.size) {
+  if (
+    !Number.isSafeInteger(cdOffset) ||
+    !Number.isSafeInteger(cdSize) ||
+    cdOffset < 0 ||
+    cdSize < 0 ||
+    cdOffset + cdSize > zipBlob.size
+  ) {
     throw new Error('ZIPファイルが破損しているか不完全です。');
+  }
+  if (cdSize > MAX_CENTRAL_DIR_BYTES) {
+    throw new Error('ZIPのディレクトリ情報が大きすぎるため読み込めませんでした。');
   }
 
   const cdBuf = await zipBlob.slice(cdOffset, cdOffset + cdSize).arrayBuffer();
@@ -141,10 +196,14 @@ export async function listZipAudioEntries(zipBlob) {
   const entries = [];
   let skippedEncrypted = 0;
   let skippedUnsupportedMethod = 0;
+  let parsedRecords = 0;
   let offset = 0;
 
   while (offset + 46 <= cdView.byteLength) {
     if (cdView.getUint32(offset, true) !== SIG_CENTRAL_DIR) {
+      if (parsedRecords === 0 && totalEntries > 0) {
+        throw new Error('ZIPのディレクトリ情報が破損しています。');
+      }
       break;
     }
 
@@ -159,23 +218,36 @@ export async function listZipAudioEntries(zipBlob) {
     const nameLen = cdView.getUint16(offset + 28, true);
     const extraLen = cdView.getUint16(offset + 30, true);
     const commentLen = cdView.getUint16(offset + 32, true);
+    const recordEnd = offset + 46 + nameLen + extraLen + commentLen;
+    if (recordEnd > cdView.byteLength) {
+      throw new Error('ZIPのディレクトリ情報が途中で切れています。');
+    }
 
     const nameBytes = cdBytes.subarray(offset + 46, offset + 46 + nameLen);
     const isUtf8 = (flags & 0x0800) !== 0;
     const rawPath = decodeZipFilename(nameBytes, isUtf8);
+
+    const hasZip64Sentinel =
+      values.compressedSize === 0xffffffff ||
+      values.uncompressedSize === 0xffffffff ||
+      values.localHeaderOffset === 0xffffffff;
+    if (hasZip64Sentinel) {
+      parseZip64Extra(cdView, offset + 46 + nameLen, extraLen, values);
+    }
+
+    offset = recordEnd;
+    parsedRecords += 1;
+
+    if (shouldSkipPath(rawPath)) continue;
+    if (!isSupportedAudioFile(rawPath)) continue;
 
     if (
       values.compressedSize === 0xffffffff ||
       values.uncompressedSize === 0xffffffff ||
       values.localHeaderOffset === 0xffffffff
     ) {
-      parseZip64Extra(cdView, offset + 46 + nameLen, extraLen, values);
+      throw new Error('ZIP64エントリ情報が不完全です。');
     }
-
-    offset += 46 + nameLen + extraLen + commentLen;
-
-    if (shouldSkipPath(rawPath)) continue;
-    if (!isSupportedAudioFile(rawPath)) continue;
 
     if ((flags & 0x0001) !== 0) {
       skippedEncrypted += 1;
@@ -186,8 +258,10 @@ export async function listZipAudioEntries(zipBlob) {
       continue;
     }
 
-    const normalizedPath = rawPath.replace(/\\/g, '/');
-    const fileName = normalizedPath.split('/').pop();
+    const cleanParts = sanitizeZipPathSegments(rawPath);
+    if (cleanParts.length === 0) continue;
+    const normalizedPath = cleanParts.join('/');
+    const fileName = cleanParts[cleanParts.length - 1];
 
     entries.push({
       path: normalizedPath,
@@ -213,7 +287,30 @@ export async function listZipAudioEntries(zipBlob) {
 /**
  * Extract a single entry from a ZIP Blob into a typed audio Blob.
  */
-export async function extractZipEntryBlob(zipBlob, entry) {
+export async function extractZipEntryBlob(
+  zipBlob,
+  entry,
+  { maxUncompressedBytes = MAX_ENTRY_UNCOMPRESSED_BYTES } = {}
+) {
+  if (
+    !zipBlob ||
+    !entry ||
+    !Number.isSafeInteger(entry.localHeaderOffset) ||
+    !Number.isSafeInteger(entry.compressedSize) ||
+    entry.localHeaderOffset < 0 ||
+    entry.compressedSize < 0 ||
+    entry.localHeaderOffset + 30 > zipBlob.size
+  ) {
+    throw new Error(`ZIPエントリ「${entry?.fileName || ''}」のデータが不正です。`);
+  }
+
+  if (
+    Number.isFinite(entry.uncompressedSize) &&
+    entry.uncompressedSize > maxUncompressedBytes
+  ) {
+    throw new Error(`ZIPエントリ「${entry.fileName}」の展開サイズが上限を超えています。`);
+  }
+
   const lhBuf = await zipBlob
     .slice(entry.localHeaderOffset, entry.localHeaderOffset + 30)
     .arrayBuffer();
@@ -228,13 +325,16 @@ export async function extractZipEntryBlob(zipBlob, entry) {
   const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
   const dataEnd = dataStart + entry.compressedSize;
 
-  if (dataEnd > zipBlob.size) {
+  if (dataStart < 0 || dataEnd < dataStart || dataEnd > zipBlob.size) {
     throw new Error(`ZIPエントリ「${entry.fileName}」のデータが不完全です。`);
   }
 
   const compressedSlice = zipBlob.slice(dataStart, dataEnd, entry.mimeType);
 
   if (entry.compression === 0) {
+    if (entry.compressedSize > maxUncompressedBytes) {
+      throw new Error(`ZIPエントリ「${entry.fileName}」の展開サイズが上限を超えています。`);
+    }
     // STORE: no decompression needed, zero-copy slice!
     return compressedSlice;
   }
@@ -244,7 +344,20 @@ export async function extractZipEntryBlob(zipBlob, entry) {
       throw new Error('このブラウザはZIP解凍（DecompressionStream）に対応していません。');
     }
     const ds = new DecompressionStream('deflate-raw');
-    const decompressedStream = compressedSlice.stream().pipeThrough(ds);
+    let totalBytes = 0;
+    const limiter = new TransformStream({
+      transform(chunk, controller) {
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxUncompressedBytes) {
+          controller.error(
+            new Error(`ZIPエントリ「${entry.fileName}」の展開サイズが上限を超えています。`)
+          );
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    const decompressedStream = compressedSlice.stream().pipeThrough(ds).pipeThrough(limiter);
     const rawBlob = await new Response(decompressedStream).blob();
     return rawBlob.slice(0, rawBlob.size, entry.mimeType);
   }
@@ -260,21 +373,26 @@ export async function extractZipEntryBlob(zipBlob, entry) {
  */
 export function groupZipEntriesByFolder(entries, fallbackRootName) {
   if (!entries || entries.length === 0) return [];
-  const rootName = (fallbackRootName || '新しいフォルダ').trim();
+  const rootName = String(fallbackRootName ?? '').trim().normalize('NFC') || '新しいフォルダ';
+
+  const parsedEntries = entries
+    .map((entry) => ({
+      entry,
+      parts: sanitizeZipPathSegments(entry?.path || ''),
+    }))
+    .filter((item) => item.parts.length > 0);
+
+  if (parsedEntries.length === 0) return [];
 
   // Check if all entries share a single top-level directory inside the ZIP
   const topSegments = new Set(
-    entries.map((e) => {
-      const parts = e.path.split('/').filter(Boolean);
-      return parts.length > 1 ? parts[0] : '';
-    })
+    parsedEntries.map(({ parts }) => (parts.length > 1 ? parts[0] : ''))
   );
   const hasSingleWrapperDir = topSegments.size === 1 && !topSegments.has('');
 
   const groups = new Map();
 
-  for (const entry of entries) {
-    const parts = entry.path.split('/').filter(Boolean);
+  for (const { entry, parts } of parsedEntries) {
     const dirParts = parts.slice(0, -1);
 
     let folderSegments;
@@ -287,7 +405,7 @@ export function groupZipEntriesByFolder(entries, fallbackRootName) {
       folderSegments = [rootName, ...dirParts];
     }
 
-    const key = folderSegments.join('\0');
+    const key = JSON.stringify(folderSegments);
     if (!groups.has(key)) {
       groups.set(key, { folderSegments, entries: [] });
     }

@@ -145,3 +145,98 @@ test('groupZipEntriesByFolder preserves nested subfolders without redundant wrap
     ]
   );
 });
+
+test('Issue #8: listZipAudioEntries rejects truncated Central Directory entry with clean error instead of RangeError', async () => {
+  // Craft a ZIP whose CD entry claims extraLen = 1000 beyond cdBuf length with ZIP64 sentinel
+  const cd = Buffer.alloc(46 + 5);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt32LE(0xffffffff, 20); // triggers parseZip64Extra
+  cd.writeUInt16LE(5, 28); // nameLen
+  cd.writeUInt16LE(1000, 30); // extraLen way past cd.length
+  cd.write('a.mp3', 46, 'ascii');
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(0, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  const malformed = new Blob([Buffer.concat([cd, eocd])], { type: 'application/zip' });
+  await assert.rejects(
+    () => listZipAudioEntries(malformed),
+    (err) => {
+      assert.notEqual(err.name, 'RangeError', 'Must throw friendly corruption error, not DataView RangeError');
+      assert.match(err.message, /破損|切れ|不完全/);
+      return true;
+    }
+  );
+});
+
+test('Issue #8: extractZipEntryBlob rejects negative/NaN offsets and aborts oversized DEFLATE (ZIP bomb)', async () => {
+  const bombContent = 'A'.repeat(200_000); // highly compressible -> ~250 bytes deflated
+  const zipBlob = buildTestZip([{ name: 'bomb.mp3', data: bombContent, method: 8 }]);
+  const { entries } = await listZipAudioEntries(zipBlob);
+  assert.equal(entries.length, 1);
+
+  // 1. Negative / NaN offset or size must throw instead of silently returning 0-byte blob
+  await assert.rejects(
+    () => extractZipEntryBlob(zipBlob, { ...entries[0], localHeaderOffset: -1 }),
+    /不完全|不正|読み込み/
+  );
+  await assert.rejects(
+    () => extractZipEntryBlob(zipBlob, { ...entries[0], compressedSize: Number.NaN }),
+    /不完全|不正|読み込み/
+  );
+
+  // 2. Streaming DEFLATE limit aborts oversized decompression (both declared and forged small header)
+  await assert.rejects(
+    () => extractZipEntryBlob(zipBlob, entries[0], { maxUncompressedBytes: 32 * 1024 }),
+    /上限/
+  );
+  await assert.rejects(
+    () =>
+      extractZipEntryBlob(
+        zipBlob,
+        { ...entries[0], uncompressedSize: 100 },
+        { maxUncompressedBytes: 32 * 1024 }
+      ),
+    /上限/
+  );
+});
+
+test('Issue #8: groupZipEntriesByFolder sanitizes ./, ../, whitespace fallback, and normalizes NFD/NFC', () => {
+  // 1. ./ prefix (common from `zip -r book.zip .`) must NOT create a literal "." folder
+  const dotPrefixed = groupZipEntriesByFolder(
+    [{ path: './01.mp3' }, { path: './Unit 1/02.mp3' }],
+    'ハノン'
+  );
+  assert.deepEqual(
+    dotPrefixed.map((g) => g.folderSegments),
+    [['ハノン'], ['ハノン', 'Unit 1']]
+  );
+
+  // 2. ../ traversal segments and whitespace-only fallbackRootName must be sanitized
+  const traversal = groupZipEntriesByFolder(
+    [{ path: '../../Unit 1/01.mp3' }],
+    '   '
+  );
+  assert.deepEqual(
+    traversal.map((g) => g.folderSegments),
+    [['Unit 1']]
+  );
+  const flatBlank = groupZipEntriesByFolder([{ path: '01.mp3' }], '   ');
+  assert.deepEqual(
+    flatBlank.map((g) => g.folderSegments),
+    [['新しいフォルダ']]
+  );
+
+  // 3. macOS NFD ("か\u3099") and NFC ("が") folder names must merge into one NFC group
+  const nfd = '英語か\u3099くしゅう/01.mp3';
+  const nfc = '英語がくしゅう/02.mp3';
+  const merged = groupZipEntriesByFolder([{ path: nfd }, { path: nfc }], 'Book');
+  assert.equal(merged.length, 1, 'NFD and NFC identical folder names must merge');
+  assert.deepEqual(merged[0].folderSegments, ['英語がくしゅう']);
+});
+
