@@ -1162,11 +1162,11 @@ export class AudioPlayerController extends EventTarget {
       this._safeSetAction('previoustrack', null);
       this._safeSetAction('nexttrack', null);
       this._safeSetAction('seekbackward', (details) => {
-        const offset = details?.seekOffset || this.settings.skipSeconds || 5;
+        const offset = this.settings.skipSeconds || details?.seekOffset || 5;
         this.skip(-offset);
       });
       this._safeSetAction('seekforward', (details) => {
-        const offset = details?.seekOffset || this.settings.skipSeconds || 5;
+        const offset = this.settings.skipSeconds || details?.seekOffset || 5;
         this.skip(offset);
       });
     }

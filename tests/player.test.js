@@ -466,5 +466,47 @@ test('Issue #11: rapid playback rate steps and cycleRepeatMode taps apply optimi
   assert.equal(persisted.repeatMode, 'one', 'Persisted repeatMode must be one');
 });
 
+test('Issue #16: MediaSession seekbackward/seekforward prioritizes user skipSeconds over OS default seekOffset and refreshes metadata on rename/move', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await player.setSkipSeconds(3);
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: false });
+  player.audio.emitLoadedMetadata(60);
+  player.audio.currentTime = 20;
+
+  const seekFwd = browser.mediaActionHandlers.get('seekforward');
+  const seekBack = browser.mediaActionHandlers.get('seekbackward');
+  assert.equal(typeof seekFwd, 'function');
+  assert.equal(typeof seekBack, 'function');
+
+  // OS passes default seekOffset: 10, but user configured skipSeconds: 3
+  seekFwd({ seekOffset: 10 });
+  assert.equal(
+    player.audio.currentTime,
+    23,
+    `seekforward must honor user skipSeconds (3s -> 23s), got ${player.audio.currentTime}s`
+  );
+
+  seekBack({ seekOffset: 10 });
+  assert.equal(
+    player.audio.currentTime,
+    20,
+    `seekbackward must honor user skipSeconds (3s -> 20s), got ${player.audio.currentTime}s`
+  );
+
+  // Verify MediaSession metadata updates after renaming folder & track and moving track
+  const dest = await db.createPlaylist('MovedDest');
+  await db.renameTrack(tracks[0].id, 'Renamed Unit 01');
+  await db.moveTracks([tracks[0].id], dest.id);
+  const [allFolders, allTracks, favorites] = await Promise.all([
+    db.listPlaylists(),
+    db.listAllTracks(),
+    db.listFavoriteTracks(),
+  ]);
+  player.syncFromLibrary({ allFolders, allTracks, favorites });
+
+  assert.equal(browser.mediaSession.metadata?.title, 'Renamed Unit 01');
+  assert.equal(browser.mediaSession.metadata?.artist, 'MovedDest');
+});
+
 
 
