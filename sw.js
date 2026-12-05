@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v10';
+const APP_CACHE = 'echo-pocket-shell-v11';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
@@ -15,14 +15,14 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './styles/main.css?v=10',
+  './styles/main.css?v=11',
   './src/utils.js',
   './src/range.js',
   './src/zip.js',
   './src/db.js',
   './src/demo-audio.js',
   './src/player.js',
-  './src/app.js?v=10',
+  './src/app.js?v=11',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -54,10 +54,29 @@ self.addEventListener('activate', (event) => {
 
 let swDbPromise = null;
 
+function isStaleSwDbError(err) {
+  const name = err?.name || '';
+  const msg = String(err?.message || '');
+  return (
+    name === 'InvalidStateError' ||
+    name === 'UnknownError' ||
+    /closing|closed|connection|lost|terminated/i.test(msg)
+  );
+}
+
 function openSwDb() {
   if (swDbPromise) return swDbPromise;
-  swDbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+  let settledSyncError = false;
+  let promise;
+  promise = new Promise((resolve, reject) => {
+    let req;
+    try {
+      req = indexedDB.open(DB_NAME, DB_VERSION);
+    } catch (err) {
+      settledSyncError = true;
+      reject(err);
+      return;
+    }
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
       if (!db.objectStoreNames.contains('playlists')) {
@@ -78,36 +97,76 @@ function openSwDb() {
       const db = req.result;
       db.onversionchange = () => {
         db.close();
-        swDbPromise = null;
+        if (swDbPromise === promise) swDbPromise = null;
       };
       db.onclose = () => {
-        swDbPromise = null;
+        if (swDbPromise === promise) swDbPromise = null;
       };
       resolve(db);
     };
     req.onerror = () => {
-      swDbPromise = null;
+      if (swDbPromise === promise) swDbPromise = null;
       reject(req.error);
     };
+    req.onblocked = () => {
+      if (swDbPromise === promise) swDbPromise = null;
+      reject(new Error('Service Worker IndexedDB open blocked'));
+    };
   });
-  return swDbPromise;
+  if (!settledSyncError) {
+    swDbPromise = promise;
+  }
+  return promise;
 }
 
 async function readAudioRecord(trackId) {
-  const attempt = async () => {
-    const db = await openSwDb();
-    return new Promise((resolve, reject) => {
+  const attempt = (db) =>
+    new Promise((resolve, reject) => {
       const tx = db.transaction('blobs', 'readonly');
+      let settled = false;
+      let lastErr = null;
+      const doneResolve = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const doneReject = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
       const req = tx.objectStore('blobs').get(trackId);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => doneResolve(req.result || null);
+      req.onerror = () => {
+        lastErr = req.error;
+      };
+      tx.onabort = () => doneReject(tx.error || lastErr || new Error('SW DB transaction aborted'));
+      tx.onerror = (event) => {
+        const err = event?.target?.error || tx.error;
+        if (err) lastErr = err;
+      };
     });
-  };
+
+  let openedPromise = null;
+  let openedDb = null;
   try {
-    return await attempt();
-  } catch {
-    swDbPromise = null;
-    return attempt();
+    openedPromise = openSwDb();
+    openedDb = await openedPromise;
+    return await attempt(openedDb);
+  } catch (err) {
+    if (!isStaleSwDbError(err)) throw err;
+    if (openedDb) {
+      try {
+        openedDb.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (swDbPromise === openedPromise) {
+      swDbPromise = null;
+    }
+    const freshDb = await openSwDb();
+    return attempt(freshDb);
   }
 }
 
@@ -185,7 +244,44 @@ function parseByteRange(rangeHeader, totalSize) {
   };
 }
 
+let swUninstalling = false;
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'EP_PREPARE_UNINSTALL') {
+    swUninstalling = true;
+    const pending = swDbPromise;
+    swDbPromise = null;
+    const closeTask = (
+      pending ? pending.then((db) => db.close()).catch(() => {}) : Promise.resolve()
+    ).finally(() => {
+      event.ports?.[0]?.postMessage({ ok: true });
+    });
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(closeTask);
+    }
+  }
+});
+
+function sanitizeAudioMimeType(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^audio\/[a-z0-9.+-]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'audio/mpeg';
+}
+
 async function handleOfflineAudioRequest(request, trackId) {
+  if (swUninstalling) {
+    return new Response('Service unavailable', { status: 503 });
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { Allow: 'GET, HEAD' },
+    });
+  }
   try {
     const record = await readAudioRecord(trackId);
     if (!record || !record.blob) {
@@ -194,7 +290,7 @@ async function handleOfflineAudioRequest(request, trackId) {
 
     const blob = record.blob;
     const total = blob.size;
-    const mimeType = record.mimeType || blob.type || 'audio/mpeg';
+    const mimeType = sanitizeAudioMimeType(record.mimeType || blob.type);
     const rangeHeader = request.headers.get('Range');
     const parsed = parseByteRange(rangeHeader, total);
 
@@ -240,6 +336,21 @@ async function handleOfflineAudioRequest(request, trackId) {
   }
 }
 
+async function matchOfflineFallback(request) {
+  const exact = await caches.match(request);
+  if (exact) return exact;
+  const loose = await caches.match(request, { ignoreSearch: true });
+  if (loose) return loose;
+  if (request.mode === 'navigate') {
+    const shell = await caches.match('./index.html');
+    if (shell) return shell;
+  }
+  return new Response('Offline', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) {
@@ -266,16 +377,23 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(networkReq)
       .then((resp) => {
-        if (resp && resp.ok && resp.type === 'basic') {
+        if (resp && resp.status >= 500) {
+          return matchOfflineFallback(event.request).then((fallback) =>
+            fallback.status === 503 ? resp : fallback
+          );
+        }
+        if (!swUninstalling && resp && resp.status === 200 && resp.type === 'basic') {
           const copy = resp.clone();
-          caches.open(APP_CACHE).then((cache) => cache.put(event.request.url, copy));
+          const cacheWrite = caches
+            .open(APP_CACHE)
+            .then((cache) => cache.put(event.request.url, copy))
+            .catch(() => {});
+          if (typeof event.waitUntil === 'function') {
+            event.waitUntil(cacheWrite);
+          }
         }
         return resp;
       })
-      .catch(() =>
-        caches
-          .match(event.request, { ignoreSearch: true })
-          .then((cached) => cached || caches.match('./index.html'))
-      )
+      .catch(() => matchOfflineFallback(event.request))
   );
 });

@@ -22,42 +22,103 @@ const MIME_TYPES = {
   '.m4a': 'audio/mp4',
 };
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url || '/', `http://localhost:${PORT}`);
-    let reqPath = decodeURIComponent(url.pathname);
+export function createDevServer(rootDir = ROOT) {
+  const resolvedRoot = path.resolve(rootDir);
+  const rootRealPromise = fs.realpath(resolvedRoot);
+
+  return http.createServer(async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    let reqPath;
+    try {
+      const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+      reqPath = decodeURIComponent(url.pathname);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
+
+    if (reqPath.includes('\0')) {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
+
     if (reqPath.endsWith('/')) reqPath += 'index.html';
 
-    const resolved = path.resolve(ROOT, `.${reqPath}`);
-    if (!resolved.startsWith(ROOT)) {
-      res.writeHead(403);
-      res.end('Forbidden');
-      return;
-    }
+    try {
+      const rootReal = await rootRealPromise;
+      const rootPrefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+      const resolved = path.resolve(rootReal, `.${reqPath}`);
 
-    const stat = await fs.stat(resolved);
-    if (!stat.isFile()) {
+      if (!resolved.startsWith(rootPrefix)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      const relSegments = path.relative(rootReal, resolved).split(path.sep);
+      if (relSegments.some((seg) => seg.startsWith('.'))) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      let realFile;
+      try {
+        realFile = await fs.realpath(resolved);
+      } catch {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      if (!realFile.startsWith(rootPrefix)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      const realRelSegments = path.relative(rootReal, realFile).split(path.sep);
+      if (realRelSegments.some((seg) => seg.startsWith('.'))) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
+      const stat = await fs.stat(realFile);
+      if (!stat.isFile()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+
+      const ext = path.extname(realFile).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const data = await fs.readFile(realFile);
+
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': data.length,
+        'Cache-Control': 'no-cache',
+      });
+      res.end(method === 'HEAD' ? undefined : data);
+    } catch {
       res.writeHead(404);
       res.end('Not found');
-      return;
     }
+  });
+}
 
-    const ext = path.extname(resolved).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    const data = await fs.readFile(resolved);
-
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Content-Length': data.length,
-      'Cache-Control': 'no-cache',
-    });
-    res.end(data);
-  } catch {
-    res.writeHead(404);
-    res.end('Not found');
-  }
-});
-
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`EchoPocket dev server running at http://127.0.0.1:${PORT}/`);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = createDevServer(ROOT);
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`EchoPocket dev server running at http://127.0.0.1:${PORT}/`);
+  });
+}
