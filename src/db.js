@@ -265,6 +265,173 @@ export function collectDescendantFolderIds(allFolders, folderId) {
 }
 
 /**
+ * Validate whether moving `folderId` under `targetParentId` (null = root) is legal
+ * (prevents moving a folder into itself, into one of its descendants, or into its current parent).
+ */
+export function canMoveFolder(allFolders, folderId, targetParentId) {
+  if (!folderId || folderId === ROOT_FOLDER_ID) return false;
+  const folder = allFolders.find((f) => f.id === folderId);
+  if (!folder) return false;
+
+  const normalizedTarget =
+    !targetParentId || targetParentId === ROOT_FOLDER_ID ? null : targetParentId;
+  if ((folder.parentId ?? null) === normalizedTarget) return false;
+  if (normalizedTarget === folderId) return false;
+
+  if (normalizedTarget !== null) {
+    const descendants = new Set(collectDescendantFolderIds(allFolders, folderId));
+    if (descendants.has(normalizedTarget)) return false;
+  }
+  return true;
+}
+
+/**
+ * Flatten folders into depth-first natural-sorted indented tree entries:
+ * `[{ folder, depth }]` (depth 0 = top-level folder).
+ */
+export function buildIndentedFolderTree(allFolders) {
+  const byParent = new Map();
+  for (const f of allFolders) {
+    const key = f.parentId ?? null;
+    const list = byParent.get(key) || [];
+    list.push(f);
+    byParent.set(key, list);
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => compareNatural(a.name, b.name));
+  }
+
+  const out = [];
+  const visited = new Set();
+
+  const walk = (parentId, depth) => {
+    const children = byParent.get(parentId) || [];
+    for (const child of children) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      out.push({ folder: child, depth });
+      walk(child.id, depth + 1);
+    }
+  };
+
+  walk(null, 0);
+  return out;
+}
+
+/**
+ * Move a folder under a new parent folder (or null for root).
+ */
+export async function moveFolder(folderId, targetParentId) {
+  const allFolders = await listPlaylists();
+  if (!canMoveFolder(allFolders, folderId, targetParentId)) {
+    return null;
+  }
+  const normalizedTarget =
+    !targetParentId || targetParentId === ROOT_FOLDER_ID ? null : targetParentId;
+
+  let updated = null;
+  await runTx('playlists', 'readwrite', (tx) => {
+    const store = tx.objectStore('playlists');
+    const req = store.get(folderId);
+    req.onsuccess = () => {
+      if (!req.result) return;
+      updated = {
+        ...req.result,
+        parentId: normalizedTarget,
+        updatedAt: Date.now(),
+      };
+      store.put(updated);
+    };
+  });
+  return updated;
+}
+
+/**
+ * Move one or more tracks into `targetFolderId` (null or ROOT_FOLDER_ID for root),
+ * preserving their relative order, Favorites flag, resume position, and Play History.
+ */
+export async function moveTracks(trackIds, targetFolderId) {
+  const ids = Array.from(new Set((trackIds || []).filter(Boolean)));
+  if (ids.length === 0) return 0;
+
+  const targetKey = !targetFolderId || targetFolderId === ROOT_FOLDER_ID ? ROOT_FOLDER_ID : targetFolderId;
+  const existingDest = await listTracksByPlaylist(targetKey);
+  let nextOrder = existingDest.length;
+  let movedCount = 0;
+
+  await runTx(['tracks', 'playlists'], 'readwrite', (tx) => {
+    const trackStore = tx.objectStore('tracks');
+    ids.forEach((id) => {
+      const req = trackStore.get(id);
+      req.onsuccess = () => {
+        if (!req.result) return;
+        if (req.result.playlistId === targetKey) return;
+        movedCount += 1;
+        trackStore.put({
+          ...req.result,
+          playlistId: targetKey,
+          order: nextOrder,
+        });
+        nextOrder += 1;
+      };
+    });
+
+    if (targetKey !== ROOT_FOLDER_ID) {
+      const plStore = tx.objectStore('playlists');
+      const plReq = plStore.get(targetKey);
+      plReq.onsuccess = () => {
+        if (plReq.result) {
+          plStore.put({ ...plReq.result, updatedAt: Date.now() });
+        }
+      };
+    }
+  });
+
+  // Update lastPlayback folder pointer if the last played track was moved
+  const last = await getLastPlayback();
+  if (last?.trackId && ids.includes(last.trackId)) {
+    await saveLastPlayback({ ...last, playlistId: targetKey });
+  }
+
+  return movedCount;
+}
+
+/**
+ * Delete multiple tracks atomically and clean them from play history.
+ */
+export async function deleteTracks(trackIds) {
+  const idSet = new Set((trackIds || []).filter(Boolean));
+  if (idSet.size === 0) return 0;
+
+  await runTx(['tracks', 'blobs'], 'readwrite', (tx) => {
+    const trackStore = tx.objectStore('tracks');
+    const blobStore = tx.objectStore('blobs');
+    for (const id of idSet) {
+      trackStore.delete(id);
+      blobStore.delete(id);
+    }
+  });
+
+  const history = await getMeta('playHistory', []);
+  if (Array.isArray(history) && history.some((h) => idSet.has(h.trackId))) {
+    await setMeta(
+      'playHistory',
+      history.filter((h) => !idSet.has(h.trackId))
+    );
+  }
+  return idSet.size;
+}
+
+/**
+ * Rename a single track's display title.
+ */
+export async function renameTrack(trackId, newTitle) {
+  const trimmed = (newTitle || '').trim();
+  if (!trimmed) return null;
+  return updateTrackMeta(trackId, { title: trimmed });
+}
+
+/**
  * Delete a folder, all nested subfolders, and all audio tracks/blobs inside them.
  */
 export async function deletePlaylistRecursive(playlistId) {

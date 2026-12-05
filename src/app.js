@@ -48,9 +48,14 @@ const state = {
   directTracks: [],
   searchQuery: '',
   reorderMode: false,
-  modalMode: 'create', // 'create' | 'rename'
+  selectionMode: false,
+  selectedTrackIds: new Set(),
+  modalMode: 'create', // 'create' | 'rename' | 'rename-track'
   modalTargetFolderId: null,
+  modalTargetTrackId: null,
   menuTargetFolderId: null,
+  menuTargetTrackId: null,
+  moveContext: null, // { type: 'folder', folderId } | { type: 'tracks', trackIds, sourceFolderId }
   isScrubbing: false,
   scrubPreviewTime: 0,
   toastTimer: null,
@@ -138,6 +143,7 @@ const els = {
   historyModePane: $('historyModePane'),
   btnFolderBack: $('btnFolderBack'),
   breadcrumbTrail: $('breadcrumbTrail'),
+  uploadTargetName: $('uploadTargetName'),
   btnCreateFolder: $('btnCreateFolder'),
   btnImportAudio: $('btnImportAudio'),
   btnImportZip: $('btnImportZip'),
@@ -145,9 +151,16 @@ const els = {
   playlistHeading: $('playlistHeading'),
   playlistSubmeta: $('playlistSubmeta'),
   btnPlayAllNested: $('btnPlayAllNested'),
+  btnToggleSelect: $('btnToggleSelect'),
   btnSortNatural: $('btnSortNatural'),
   btnToggleReorder: $('btnToggleReorder'),
   btnPlaylistMenu: $('btnPlaylistMenu'),
+  selectionBar: $('selectionBar'),
+  selectionCountLabel: $('selectionCountLabel'),
+  btnSelectAllTracks: $('btnSelectAllTracks'),
+  btnExitSelectMode: $('btnExitSelectMode'),
+  btnBatchMoveTracks: $('btnBatchMoveTracks'),
+  btnBatchDeleteTracks: $('btnBatchDeleteTracks'),
   searchWrap: $('searchWrap'),
   trackSearchInput: $('trackSearchInput'),
   trackSearchClear: $('trackSearchClear'),
@@ -199,9 +212,22 @@ const els = {
   playlistNameInput: $('playlistNameInput'),
   playlistMenuSheet: $('playlistMenuSheet'),
   playlistMenuTitle: $('playlistMenuTitle'),
+  menuMovePlaylist: $('menuMovePlaylist'),
+  menuMoveAllFolderTracks: $('menuMoveAllFolderTracks'),
   menuRenamePlaylist: $('menuRenamePlaylist'),
   menuSortPlaylist: $('menuSortPlaylist'),
   menuDeletePlaylist: $('menuDeletePlaylist'),
+  trackMenuSheet: $('trackMenuSheet'),
+  trackMenuTitle: $('trackMenuTitle'),
+  menuMoveTrack: $('menuMoveTrack'),
+  menuRenameTrack: $('menuRenameTrack'),
+  menuDeleteTrack: $('menuDeleteTrack'),
+  movePickerSheet: $('movePickerSheet'),
+  movePickerTitle: $('movePickerTitle'),
+  movePickerDesc: $('movePickerDesc'),
+  movePickerList: $('movePickerList'),
+  moveNewFolderForm: $('moveNewFolderForm'),
+  moveNewFolderInput: $('moveNewFolderInput'),
   cloudGuideSheet: $('cloudGuideSheet'),
   importProgressModal: $('importProgressModal'),
   importProgressTitle: $('importProgressTitle'),
@@ -234,6 +260,8 @@ function closeAllSheets() {
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,
+    els.trackMenuSheet,
+    els.movePickerSheet,
     els.cloudGuideSheet,
   ].forEach((s) => {
     s.hidden = true;
@@ -463,6 +491,7 @@ async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = nu
   state.reorderMode = false;
   els.btnToggleReorder.classList.remove('is-active');
   els.btnToggleReorder.setAttribute('aria-pressed', 'false');
+  exitSelectionMode(false);
 
   await refreshLibrary(normalized);
 
@@ -507,6 +536,8 @@ function isAnyModalOpen() {
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,
+    els.trackMenuSheet,
+    els.movePickerSheet,
     els.cloudGuideSheet,
     els.importProgressModal,
   ].some((el) => el && !el.hidden);
@@ -514,16 +545,18 @@ function isAnyModalOpen() {
 
 /**
  * Bind iOS-native touch gestures in the Library view:
- * 1. Right swipe anywhere inside a subfolder on Folders tab -> go up to parent folder
- * 2. Left/right swipe -> switch smoothly between Folders ⇄ Favorites ⇄ History
+ * 1. Left-edge right swipe (startX <= 36px) while inside a subfolder -> go up to parent folder
+ * 2. Normal horizontal swipe (left / right) -> switch smoothly between Folders ⇄ Favorites ⇄ History
  */
 function bindLibrarySwipes() {
+  const LEFT_EDGE_PX = 36;
   let tracking = false;
   let startX = 0;
   let startY = 0;
   let lastX = 0;
   let lastY = 0;
   let startTime = 0;
+  let isLeftEdge = false;
   let lock = null; // null | 'horizontal' | 'vertical'
   let activePane = null;
 
@@ -549,15 +582,12 @@ function bindLibrarySwipes() {
   els.viewLibrary.addEventListener(
     'touchstart',
     (e) => {
-      if (e.touches.length !== 1 || isAnyModalOpen()) {
+      if (e.touches.length !== 1 || isAnyModalOpen() || state.selectionMode) {
         tracking = false;
         return;
       }
       const target = e.target;
-      if (
-        target?.closest?.('.breadcrumb-trail') ||
-        target?.closest?.('input, textarea, select')
-      ) {
+      if (target?.closest?.('input, textarea, select')) {
         tracking = false;
         return;
       }
@@ -569,6 +599,7 @@ function bindLibrarySwipes() {
       lastX = startX;
       lastY = startY;
       startTime = Date.now();
+      isLeftEdge = startX <= LEFT_EDGE_PX;
       lock = null;
       activePane = getActiveLibraryPane();
     },
@@ -598,12 +629,13 @@ function bindLibrarySwipes() {
       if (lock !== 'horizontal') return;
 
       const modeIdx = LIBRARY_MODES.indexOf(state.libraryMode);
-      const isFolderBack =
+      const isEdgeFolderBack =
+        isLeftEdge &&
         dx > 0 &&
         state.libraryMode === 'folders' &&
         Boolean(state.currentFolderId);
 
-      if (isFolderBack) {
+      if (isEdgeFolderBack) {
         e.preventDefault();
         const shift = clamp(dx * 0.28, 0, 56);
         if (activePane) {
@@ -640,6 +672,7 @@ function bindLibrarySwipes() {
     const dy = lastY - startY;
     const durationMs = Date.now() - startTime;
     const wasHorizontal = lock === 'horizontal';
+    const wasLeftEdge = isLeftEdge;
 
     tracking = false;
     lock = null;
@@ -649,8 +682,9 @@ function bindLibrarySwipes() {
       return;
     }
 
-    // 1. Right swipe inside subfolder on Folders tab -> go up to parent folder
+    // 1. Left-edge right swipe inside subfolder -> go up to parent folder
     if (
+      wasLeftEdge &&
       dx > 0 &&
       state.libraryMode === 'folders' &&
       Boolean(state.currentFolderId)
@@ -664,7 +698,7 @@ function bindLibrarySwipes() {
       return;
     }
 
-    // 2. Horizontal swipe -> switch Folders ⇄ Favorites ⇄ History
+    // 2. Normal horizontal swipe -> strictly switch Folders ⇄ Favorites ⇄ History
     const dir = evaluateHorizontalSwipe({ dx, dy, durationMs });
     const modeIdx = LIBRARY_MODES.indexOf(state.libraryMode);
     if (dir === 'left' && modeIdx < LIBRARY_MODES.length - 1) {
@@ -684,6 +718,35 @@ function bindLibrarySwipes() {
   els.viewLibrary.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
 }
 
+function exitSelectionMode(rerender = true) {
+  if (!state.selectionMode && state.selectedTrackIds.size === 0) return;
+  state.selectionMode = false;
+  state.selectedTrackIds.clear();
+  els.btnToggleSelect.classList.remove('is-active');
+  els.btnToggleSelect.setAttribute('aria-pressed', 'false');
+  els.selectionBar.hidden = true;
+  if (rerender) {
+    renderFolderAndTrackLists();
+  }
+}
+
+function renderSelectionBar() {
+  els.selectionBar.hidden = !state.selectionMode;
+  if (!state.selectionMode) return;
+  const count = state.selectedTrackIds.size;
+  els.selectionCountLabel.textContent = `${count}曲を選択中`;
+  const allSelected =
+    state.directTracks.length > 0 &&
+    state.directTracks.every((t) => state.selectedTrackIds.has(t.id));
+  els.btnSelectAllTracks.textContent = allSelected ? 'すべて解除' : 'すべて選択';
+  els.btnBatchMoveTracks.disabled = count === 0;
+  els.btnBatchDeleteTracks.disabled = count === 0;
+}
+
+const HOME_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></svg>`;
+const FOLDER_CLOSED_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z"/></svg>`;
+const FOLDER_OPEN_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M20 19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4.2l2 2H18a2 2 0 0 1 2 2v2H8.4a2 2 0 0 0-1.9 1.4L4.6 16.5A1 1 0 0 0 5.5 18H19l1-7H8.4"/></svg>`;
+
 function renderBreadcrumbs() {
   const crumbs = state.currentFolderId
     ? db.buildFolderBreadcrumbs(state.allFolders, state.currentFolderId)
@@ -692,39 +755,62 @@ function renderBreadcrumbs() {
   els.btnFolderBack.hidden = crumbs.length === 0;
   els.breadcrumbTrail.innerHTML = '';
 
-  const rootBtn = document.createElement('button');
-  rootBtn.type = 'button';
-  rootBtn.className = 'breadcrumb-item';
-  rootBtn.textContent = 'ライブラリ';
-  if (crumbs.length === 0) {
-    rootBtn.classList.add('is-current');
-  } else {
-    rootBtn.addEventListener('click', () => navigateToFolder(null));
-  }
-  els.breadcrumbTrail.appendChild(rootBtn);
-
-  crumbs.forEach((folder, idx) => {
-    const sep = document.createElement('span');
-    sep.className = 'breadcrumb-sep';
-    sep.textContent = '›';
-    sep.setAttribute('aria-hidden', 'true');
-    els.breadcrumbTrail.appendChild(sep);
-
+  const appendNode = ({ label, depth, isCurrent, iconHtml, onClick }) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'breadcrumb-item';
-    btn.textContent = folder.name;
-    const isLast = idx === crumbs.length - 1;
-    if (isLast) {
-      btn.classList.add('is-current');
-    } else {
-      btn.addEventListener('click', () => navigateToFolder(folder.id));
+    btn.className = 'tree-node-row';
+    if (isCurrent) btn.classList.add('is-current');
+    if (depth > 0) {
+      btn.style.paddingLeft = `${8 + (depth - 1) * 16}px`;
+      const branch = document.createElement('span');
+      branch.className = 'tree-branch';
+      branch.textContent = '└';
+      branch.setAttribute('aria-hidden', 'true');
+      btn.appendChild(branch);
     }
+
+    const icon = document.createElement('span');
+    icon.className = 'tree-node-icon';
+    icon.innerHTML = iconHtml;
+
+    const name = document.createElement('span');
+    name.className = 'tree-node-name';
+    name.textContent = label;
+
+    btn.append(icon, name);
+
+    if (isCurrent) {
+      const badge = document.createElement('span');
+      badge.className = 'tree-here-badge';
+      badge.textContent = '今ここ';
+      btn.appendChild(badge);
+    } else if (onClick) {
+      btn.addEventListener('click', onClick);
+    }
+
     els.breadcrumbTrail.appendChild(btn);
+  };
+
+  // Root node
+  appendNode({
+    label: crumbs.length === 0 ? 'ライブラリ（トップ）' : 'ライブラリ',
+    depth: 0,
+    isCurrent: crumbs.length === 0,
+    iconHtml: HOME_SVG,
+    onClick: () => navigateToFolder(null, { slideFrom: 'left' }),
   });
 
-  // Scroll breadcrumbs to the rightmost active folder
-  els.breadcrumbTrail.scrollLeft = els.breadcrumbTrail.scrollWidth;
+  // Nested ancestor & current folder nodes
+  crumbs.forEach((folder, idx) => {
+    const isLast = idx === crumbs.length - 1;
+    appendNode({
+      label: folder.name,
+      depth: idx + 1,
+      isCurrent: isLast,
+      iconHtml: isLast ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG,
+      onClick: isLast ? null : () => navigateToFolder(folder.id, { slideFrom: 'left' }),
+    });
+  });
 }
 
 function renderFolderHeader() {
@@ -734,6 +820,9 @@ function renderFolderHeader() {
     : state.allFolders.find((f) => f.id === state.currentFolderId);
 
   els.playlistHeading.textContent = currentFolder ? currentFolder.name : 'ライブラリ';
+  els.uploadTargetName.textContent = isRoot
+    ? 'ライブラリ（トップ）'
+    : getFolderDisplayPath(state.currentFolderId);
 
   let totalNestedTracks = state.directTracks.length;
   let totalBytes = state.directTracks.reduce((s, t) => s + (t.size || 0), 0);
@@ -758,11 +847,18 @@ function renderFolderHeader() {
     state.childFolders.length > 0 && totalNestedTracks > state.directTracks.length;
   els.btnPlayAllNested.hidden = !hasNestedAudioInSubfolders;
 
-  // Show sort/reorder tools when there are at least 2 direct audio tracks here
+  // Show Select / Sort / Reorder tools contextually
+  const hasAnyTracks = state.directTracks.length >= 1;
   const hasMultipleTracks = state.directTracks.length >= 2;
+  els.btnToggleSelect.hidden = !hasAnyTracks;
   els.btnSortNatural.hidden = !hasMultipleTracks;
   els.btnToggleReorder.hidden = !hasMultipleTracks;
   els.btnPlaylistMenu.hidden = isRoot;
+
+  if (!hasAnyTracks && state.selectionMode) {
+    exitSelectionMode(false);
+  }
+  renderSelectionBar();
 
   // Show search filter when folder has >= 4 items (folders + tracks) or active query
   const itemCount = state.childFolders.length + state.directTracks.length;
@@ -869,18 +965,29 @@ function renderFolderAndTrackLists() {
   visibleTracks.forEach((track, visIdx) => {
     const fullIdx = state.directTracks.findIndex((t) => t.id === track.id);
     const isCurrent = player.currentTrack?.id === track.id;
+    const isSelected = state.selectionMode && state.selectedTrackIds.has(track.id);
 
     const li = document.createElement('li');
     li.className = 'track-item';
-    if (isCurrent) li.classList.add('is-current');
+    if (isCurrent && !state.selectionMode) li.classList.add('is-current');
+    if (isSelected) li.classList.add('is-selected');
 
     const playArea = document.createElement('button');
     playArea.type = 'button';
     playArea.className = 'track-play-area';
 
-    const badge = document.createElement('span');
-    badge.className = 'track-index-badge tabular';
-    badge.textContent = isCurrent && !player.audio.paused ? '▶' : String(fullIdx + 1);
+    if (state.selectionMode) {
+      const check = document.createElement('span');
+      check.className = 'track-checkbox';
+      check.setAttribute('aria-hidden', 'true');
+      check.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+      playArea.appendChild(check);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'track-index-badge tabular';
+      badge.textContent = isCurrent && !player.audio.paused ? '▶' : String(fullIdx + 1);
+      playArea.appendChild(badge);
+    }
 
     const info = document.createElement('div');
     info.className = 'track-info';
@@ -922,8 +1029,19 @@ function renderFolderAndTrackLists() {
       info.appendChild(bar);
     }
 
-    playArea.append(badge, info);
+    playArea.appendChild(info);
     playArea.addEventListener('click', async () => {
+      if (state.selectionMode) {
+        if (state.selectedTrackIds.has(track.id)) {
+          state.selectedTrackIds.delete(track.id);
+        } else {
+          state.selectedTrackIds.add(track.id);
+        }
+        renderSelectionBar();
+        renderFolderAndTrackLists();
+        return;
+      }
+
       if (isCurrent) {
         await player.togglePlayPause();
       } else {
@@ -936,52 +1054,47 @@ function renderFolderAndTrackLists() {
       }
     });
 
-    const actions = document.createElement('div');
-    actions.className = 'track-item-actions';
+    li.appendChild(playArea);
 
-    if (state.reorderMode && !q) {
-      const upBtn = document.createElement('button');
-      upBtn.type = 'button';
-      upBtn.className = 'track-action-btn';
-      upBtn.setAttribute('aria-label', '上へ移動');
-      upBtn.disabled = visIdx === 0;
-      upBtn.style.opacity = visIdx === 0 ? '0.3' : '1';
-      upBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m18 15-6-6-6 6"/></svg>`;
-      upBtn.addEventListener('click', () => moveTrack(fullIdx, -1));
+    if (!state.selectionMode) {
+      const actions = document.createElement('div');
+      actions.className = 'track-item-actions';
 
-      const downBtn = document.createElement('button');
-      downBtn.type = 'button';
-      downBtn.className = 'track-action-btn';
-      downBtn.setAttribute('aria-label', '下へ移動');
-      downBtn.disabled = visIdx === visibleTracks.length - 1;
-      downBtn.style.opacity = visIdx === visibleTracks.length - 1 ? '0.3' : '1';
-      downBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>`;
-      downBtn.addEventListener('click', () => moveTrack(fullIdx, 1));
+      if (state.reorderMode && !q) {
+        const upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'track-action-btn';
+        upBtn.setAttribute('aria-label', '上へ移動');
+        upBtn.disabled = visIdx === 0;
+        upBtn.style.opacity = visIdx === 0 ? '0.3' : '1';
+        upBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m18 15-6-6-6 6"/></svg>`;
+        upBtn.addEventListener('click', () => moveTrack(fullIdx, -1));
 
-      actions.append(upBtn, downBtn);
+        const downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'track-action-btn';
+        downBtn.setAttribute('aria-label', '下へ移動');
+        downBtn.disabled = visIdx === visibleTracks.length - 1;
+        downBtn.style.opacity = visIdx === visibleTracks.length - 1 ? '0.3' : '1';
+        downBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>`;
+        downBtn.addEventListener('click', () => moveTrack(fullIdx, 1));
+
+        actions.append(upBtn, downBtn);
+      }
+
+      actions.appendChild(createStarButton(track));
+
+      const menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.className = 'track-action-btn';
+      menuBtn.setAttribute('aria-label', `${track.title} の操作`);
+      menuBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>`;
+      menuBtn.addEventListener('click', () => openTrackMenu(track.id));
+      actions.appendChild(menuBtn);
+
+      li.appendChild(actions);
     }
 
-    actions.appendChild(createStarButton(track));
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'track-action-btn is-danger';
-    delBtn.setAttribute('aria-label', `${track.title} を削除`);
-    delBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`;
-    delBtn.addEventListener('click', async () => {
-      if (!window.confirm(`「${track.title}」を端末から削除しますか？`)) return;
-      const deletingCurrent = player.currentTrack?.id === track.id;
-      await db.deleteTrack(track.id);
-      if (deletingCurrent) {
-        player.stopAndClear();
-      }
-      await refreshLibrary(state.currentFolderId);
-      renderPlayerFull();
-      showToast('トラックを削除しました');
-    });
-    actions.appendChild(delBtn);
-
-    li.append(playArea, actions);
     els.trackList.appendChild(li);
   });
 }
@@ -1679,20 +1792,30 @@ async function importDemoPlaylist() {
 // Folder Create / Rename / Menu / Delete
 // ============================================================================
 
-function openFolderModal(mode, targetFolderId = null) {
+function openFolderModal(mode, targetId = null) {
   state.modalMode = mode;
-  state.modalTargetFolderId = targetFolderId;
+  state.modalTargetFolderId = mode === 'rename' ? targetId : null;
+  state.modalTargetTrackId = mode === 'rename-track' ? targetId : null;
 
   if (mode === 'rename') {
-    const folder = state.allFolders.find((f) => f.id === targetFolderId);
+    const folder = state.allFolders.find((f) => f.id === targetId);
     if (!folder) return;
     els.playlistModalTitle.textContent = 'フォルダ名を変更';
     els.playlistModalHint.textContent = '';
+    els.playlistNameInput.placeholder = 'フォルダ名を入力';
     els.playlistNameInput.value = folder.name;
+  } else if (mode === 'rename-track') {
+    const track = state.allTracks.find((t) => t.id === targetId);
+    if (!track) return;
+    els.playlistModalTitle.textContent = 'トラック名を変更';
+    els.playlistModalHint.textContent = '';
+    els.playlistNameInput.placeholder = 'タイトルを入力';
+    els.playlistNameInput.value = track.title;
   } else {
     const parentPath = getFolderDisplayPath(state.currentFolderId);
     els.playlistModalTitle.textContent = '新しいフォルダを作成';
     els.playlistModalHint.textContent = `作成先：${parentPath}`;
+    els.playlistNameInput.placeholder = '例：英語のハノン上級、Disc 1、Unit 1';
     els.playlistNameInput.value = '';
   }
 
@@ -1705,7 +1828,189 @@ function openFolderMenu(folderId) {
   if (!folder) return;
   state.menuTargetFolderId = folderId;
   els.playlistMenuTitle.textContent = folder.name;
+  const directCount = state.allTracks.filter((t) => t.playlistId === folderId).length;
+  els.menuMoveAllFolderTracks.hidden = directCount === 0;
+  els.menuMoveAllFolderTracks.textContent = `中の音声（${directCount}曲）をすべて別フォルダへ移動`;
   openSheet(els.playlistMenuSheet);
+}
+
+function openTrackMenu(trackId) {
+  const track = state.allTracks.find((t) => t.id === trackId);
+  if (!track) return;
+  state.menuTargetTrackId = trackId;
+  els.trackMenuTitle.textContent = track.title;
+  openSheet(els.trackMenuSheet);
+}
+
+function openMovePicker(context) {
+  state.moveContext = context;
+  els.moveNewFolderInput.value = '';
+
+  if (context.type === 'folder') {
+    const folder = state.allFolders.find((f) => f.id === context.folderId);
+    if (!folder) return;
+    els.movePickerTitle.textContent = 'フォルダの移動先を選択';
+    els.movePickerDesc.textContent = `「${folder.name}」の移動先を選んでください`;
+  } else {
+    const count = context.trackIds.length;
+    if (count === 1) {
+      const t = state.allTracks.find((x) => x.id === context.trackIds[0]);
+      els.movePickerTitle.textContent = '音声の移動先を選択';
+      els.movePickerDesc.textContent = `「${t?.title || 'トラック'}」の移動先を選んでください`;
+    } else {
+      els.movePickerTitle.textContent = `${count}曲の移動先を選択`;
+      els.movePickerDesc.textContent = `選択した ${count}曲 をまとめて移動します`;
+    }
+  }
+
+  els.movePickerList.innerHTML = '';
+
+  const addDestOption = ({ id, label, depth, iconHtml, disabled, tagText }) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'move-dest-btn';
+    btn.disabled = disabled;
+    if (depth > 0) {
+      btn.style.paddingLeft = `${12 + depth * 18}px`;
+      const branch = document.createElement('span');
+      branch.className = 'tree-branch';
+      branch.textContent = '└';
+      branch.setAttribute('aria-hidden', 'true');
+      btn.appendChild(branch);
+    }
+
+    const icon = document.createElement('span');
+    icon.className = 'tree-node-icon';
+    icon.innerHTML = iconHtml;
+
+    const name = document.createElement('span');
+    name.className = 'move-dest-name';
+    name.textContent = label;
+
+    btn.append(icon, name);
+
+    if (tagText) {
+      const tag = document.createElement('span');
+      tag.className = 'move-dest-tag';
+      tag.textContent = tagText;
+      btn.appendChild(tag);
+    }
+
+    if (!disabled) {
+      btn.addEventListener('click', () => executeMove(id));
+    }
+
+    li.appendChild(btn);
+    els.movePickerList.appendChild(li);
+  };
+
+  // Option 0: Root (ライブラリ トップ)
+  let rootDisabled = false;
+  let rootTag = '';
+  if (context.type === 'folder') {
+    const folder = state.allFolders.find((f) => f.id === context.folderId);
+    if ((folder?.parentId ?? null) === null) {
+      rootDisabled = true;
+      rootTag = '現在地';
+    }
+  } else if (context.sourceFolderId === db.ROOT_FOLDER_ID || context.sourceFolderId === null) {
+    rootDisabled = true;
+    rootTag = '現在地';
+  }
+
+  addDestOption({
+    id: null,
+    label: 'ライブラリ（トップ）',
+    depth: 0,
+    iconHtml: HOME_SVG,
+    disabled: rootDisabled,
+    tagText: rootTag,
+  });
+
+  // Full indented folder hierarchy
+  const tree = db.buildIndentedFolderTree(state.allFolders);
+  const movingDescendants =
+    context.type === 'folder'
+      ? new Set(db.collectDescendantFolderIds(state.allFolders, context.folderId))
+      : null;
+
+  for (const { folder, depth } of tree) {
+    let disabled = false;
+    let tagText = '';
+
+    if (context.type === 'folder') {
+      const movingFolder = state.allFolders.find((f) => f.id === context.folderId);
+      if (folder.id === context.folderId) {
+        disabled = true;
+        tagText = '移動対象';
+      } else if (movingDescendants.has(folder.id)) {
+        disabled = true;
+        tagText = '配下フォルダ';
+      } else if ((movingFolder?.parentId ?? null) === folder.id) {
+        disabled = true;
+        tagText = '現在地';
+      }
+    } else if (context.sourceFolderId === folder.id) {
+      disabled = true;
+      tagText = '現在地';
+    }
+
+    addDestOption({
+      id: folder.id,
+      label: folder.name,
+      depth: depth + 1,
+      iconHtml: FOLDER_CLOSED_SVG,
+      disabled,
+      tagText,
+    });
+  }
+
+  openSheet(els.movePickerSheet);
+}
+
+async function executeMove(targetFolderId) {
+  const ctx = state.moveContext;
+  if (!ctx) return;
+
+  closeAllSheets();
+  state.moveContext = null;
+
+  const destLabel = targetFolderId ? getFolderDisplayPath(targetFolderId) : 'ライブラリ（トップ）';
+
+  if (ctx.type === 'folder') {
+    const folder = state.allFolders.find((f) => f.id === ctx.folderId);
+    const updated = await db.moveFolder(ctx.folderId, targetFolderId);
+    if (!updated) {
+      showToast('この場所には移動できません');
+      return;
+    }
+    await refreshLibrary(state.currentFolderId);
+    if (player.playlist?.id && player.playlist.id !== '__favorites__') {
+      const baseId = player.playlist.id.replace(/^nested:/, '');
+      player.playlist = getFolderPlaylistObject(baseId);
+    }
+    renderPlayerFull();
+    showToast(`「${folder?.name || 'フォルダ'}」を「${destLabel}」へ移動しました`);
+    return;
+  }
+
+  if (ctx.type === 'tracks') {
+    const moved = await db.moveTracks(ctx.trackIds, targetFolderId);
+    exitSelectionMode(false);
+    await refreshLibrary(state.currentFolderId);
+
+    // Keep player's folder label synced if currently playing track was moved
+    if (player.currentTrack && ctx.trackIds.includes(player.currentTrack.id)) {
+      const destKey = targetFolderId || db.ROOT_FOLDER_ID;
+      const destTracks = await db.listTracksByPlaylist(destKey);
+      player.playlist = getFolderPlaylistObject(destKey);
+      player.tracks = destTracks;
+      player.currentIndex = destTracks.findIndex((t) => t.id === player.currentTrack.id);
+    }
+    renderPlayerFull();
+    showToast(`${moved}曲を「${destLabel}」へ移動しました`);
+  }
 }
 
 // ============================================================================
@@ -1933,6 +2238,64 @@ function bindEvents() {
   });
 
   // Library toolbar
+  els.btnToggleSelect.addEventListener('click', () => {
+    if (state.selectionMode) {
+      exitSelectionMode(true);
+      return;
+    }
+    state.reorderMode = false;
+    els.btnToggleReorder.classList.remove('is-active');
+    els.btnToggleReorder.setAttribute('aria-pressed', 'false');
+    state.selectionMode = true;
+    state.selectedTrackIds.clear();
+    els.btnToggleSelect.classList.add('is-active');
+    els.btnToggleSelect.setAttribute('aria-pressed', 'true');
+    renderSelectionBar();
+    renderFolderAndTrackLists();
+  });
+
+  els.btnSelectAllTracks.addEventListener('click', () => {
+    const allSelected =
+      state.directTracks.length > 0 &&
+      state.directTracks.every((t) => state.selectedTrackIds.has(t.id));
+    if (allSelected) {
+      state.selectedTrackIds.clear();
+    } else {
+      state.directTracks.forEach((t) => state.selectedTrackIds.add(t.id));
+    }
+    renderSelectionBar();
+    renderFolderAndTrackLists();
+  });
+
+  els.btnExitSelectMode.addEventListener('click', () => exitSelectionMode(true));
+
+  els.btnBatchMoveTracks.addEventListener('click', () => {
+    const ids = state.directTracks
+      .filter((t) => state.selectedTrackIds.has(t.id))
+      .map((t) => t.id);
+    if (ids.length === 0) return;
+    openMovePicker({
+      type: 'tracks',
+      trackIds: ids,
+      sourceFolderId: state.currentFolderId || db.ROOT_FOLDER_ID,
+    });
+  });
+
+  els.btnBatchDeleteTracks.addEventListener('click', async () => {
+    const ids = Array.from(state.selectedTrackIds);
+    if (ids.length === 0) return;
+    if (!window.confirm(`選択した ${ids.length}曲 を端末から削除しますか？`)) return;
+    const deletingCurrent = player.currentTrack && state.selectedTrackIds.has(player.currentTrack.id);
+    await db.deleteTracks(ids);
+    if (deletingCurrent) {
+      player.stopAndClear();
+    }
+    exitSelectionMode(false);
+    await refreshLibrary(state.currentFolderId);
+    renderPlayerFull();
+    showToast(`${ids.length}曲を削除しました`);
+  });
+
   els.btnSortNatural.addEventListener('click', async () => {
     await db.sortPlaylistTracksByName(state.currentFolderId || db.ROOT_FOLDER_ID);
     await refreshLibrary(state.currentFolderId);
@@ -1940,6 +2303,7 @@ function bindEvents() {
   });
 
   els.btnToggleReorder.addEventListener('click', () => {
+    exitSelectionMode(false);
     state.reorderMode = !state.reorderMode;
     els.btnToggleReorder.classList.toggle('is-active', state.reorderMode);
     els.btnToggleReorder.setAttribute('aria-pressed', String(state.reorderMode));
@@ -1949,6 +2313,25 @@ function bindEvents() {
   els.btnPlaylistMenu.addEventListener('click', () => {
     if (!state.currentFolderId) return;
     openFolderMenu(state.currentFolderId);
+  });
+
+  els.menuMovePlaylist.addEventListener('click', () => {
+    const targetId = state.menuTargetFolderId;
+    closeAllSheets();
+    if (targetId) openMovePicker({ type: 'folder', folderId: targetId });
+  });
+
+  els.menuMoveAllFolderTracks.addEventListener('click', async () => {
+    const targetId = state.menuTargetFolderId;
+    closeAllSheets();
+    if (!targetId) return;
+    const tracks = await db.listTracksByPlaylist(targetId);
+    if (tracks.length === 0) return;
+    openMovePicker({
+      type: 'tracks',
+      trackIds: tracks.map((t) => t.id),
+      sourceFolderId: targetId,
+    });
   });
 
   els.menuRenamePlaylist.addEventListener('click', () => {
@@ -1999,6 +2382,54 @@ function bindEvents() {
     showToast(`「${folder.name}」を削除しました`);
   });
 
+  // Track Menu actions
+  els.menuMoveTrack.addEventListener('click', () => {
+    const trackId = state.menuTargetTrackId;
+    closeAllSheets();
+    if (!trackId) return;
+    const track = state.allTracks.find((t) => t.id === trackId);
+    if (!track) return;
+    openMovePicker({
+      type: 'tracks',
+      trackIds: [trackId],
+      sourceFolderId: track.playlistId || db.ROOT_FOLDER_ID,
+    });
+  });
+
+  els.menuRenameTrack.addEventListener('click', () => {
+    const trackId = state.menuTargetTrackId;
+    closeAllSheets();
+    if (trackId) openFolderModal('rename-track', trackId);
+  });
+
+  els.menuDeleteTrack.addEventListener('click', async () => {
+    const trackId = state.menuTargetTrackId;
+    closeAllSheets();
+    if (!trackId) return;
+    const track = state.allTracks.find((t) => t.id === trackId);
+    if (!track) return;
+    if (!window.confirm(`「${track.title}」を端末から削除しますか？`)) return;
+    const deletingCurrent = player.currentTrack?.id === track.id;
+    await db.deleteTrack(track.id);
+    if (deletingCurrent) {
+      player.stopAndClear();
+    }
+    await refreshLibrary(state.currentFolderId);
+    renderPlayerFull();
+    showToast('トラックを削除しました');
+  });
+
+  // Inline "Create new folder & move here" inside Move Picker
+  els.moveNewFolderForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = els.moveNewFolderInput.value.trim();
+    if (!name || !state.moveContext) return;
+    els.uninstallDoneBox.hidden = true;
+    const newFolder = await db.createPlaylist(name, null);
+    state.allFolders = await db.listPlaylists();
+    await executeMove(newFolder.id);
+  });
+
   els.playlistForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = els.playlistNameInput.value.trim();
@@ -2013,12 +2444,21 @@ function bindEvents() {
       }
       renderPlayerFull();
       showToast('フォルダ名を変更しました');
+    } else if (state.modalMode === 'rename-track' && state.modalTargetTrackId) {
+      const updated = await db.renameTrack(state.modalTargetTrackId, name);
+      closeAllSheets();
+      if (updated && player.currentTrack?.id === updated.id) {
+        player.currentTrack = { ...player.currentTrack, title: updated.title };
+      }
+      await refreshLibrary(state.currentFolderId);
+      renderPlayerFull();
+      showToast('トラック名を変更しました');
     } else {
       els.uninstallDoneBox.hidden = true;
       const folder = await db.createPlaylist(name, state.currentFolderId);
       closeAllSheets();
       // Open the newly created folder right away so user can upload directly into it!
-      await navigateToFolder(folder.id);
+      await navigateToFolder(folder.id, { slideFrom: 'right' });
       showToast(`「${folder.name}」を作成して開きました`);
     }
   });
@@ -2093,6 +2533,8 @@ function bindEvents() {
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,
+    els.trackMenuSheet,
+    els.movePickerSheet,
     els.cloudGuideSheet,
   ].forEach((backdrop) => {
     backdrop.addEventListener('click', (e) => {
