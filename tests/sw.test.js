@@ -115,14 +115,35 @@ function loadServiceWorker({ initialCacheEntries = {}, fetchImpl } = {}) {
     return resp;
   }
 
-  function dispatchMessage(data) {
+  async function dispatchMessage(data) {
     const handler = listeners.get('message');
     if (!handler) return false;
     let reply = null;
+    const waitPromises = [];
+    let resolveReply;
+    const replyPromise = new Promise((r) => {
+      resolveReply = r;
+    });
     handler({
       data,
-      ports: [{ postMessage: (msg) => { reply = msg; } }],
+      ports: [
+        {
+          postMessage: (msg) => {
+            reply = msg;
+            resolveReply(msg);
+          },
+        },
+      ],
+      waitUntil(p) {
+        waitPromises.push(p);
+      },
     });
+    if (waitPromises.length > 0) {
+      await Promise.all(waitPromises);
+    }
+    if (reply === null) {
+      await Promise.race([replyPromise, new Promise((r) => setTimeout(r, 20))]);
+    }
     return reply;
   }
 
@@ -132,7 +153,7 @@ function loadServiceWorker({ initialCacheEntries = {}, fetchImpl } = {}) {
 test('Issue #9: offline non-navigation cache miss returns 503 instead of index.html, and empty cache never resolves undefined', async () => {
   const sw = loadServiceWorker({
     initialCacheEntries: {
-      'echo-pocket-shell-v10': {
+      'echo-pocket-shell-v11': {
         './index.html': new Response('<html>shell</html>', {
           status: 200,
           headers: { 'Content-Type': 'text/html' },
@@ -160,7 +181,7 @@ test('Issue #9: offline non-navigation cache miss returns 503 instead of index.h
 test('Issue #9: offline match prefers exact query version over stale ?v=10, and 5xx falls back to cached shell', async () => {
   const sw = loadServiceWorker({
     initialCacheEntries: {
-      'echo-pocket-shell-v10': {
+      'echo-pocket-shell-v11': {
         'https://koukenmaker.github.io/echo-pocket/src/app.js?v=10': new Response('v10-old', {
           status: 200,
         }),
@@ -194,11 +215,62 @@ test('Issue #9: SW rejects non-GET/HEAD on offline audio, sanitizes bad mimeType
   assert.equal(postResp.status, 405);
 
   // Prepare uninstall -> must stop creating APP_CACHE on subsequent fetches
-  const ack = sw.dispatchMessage({ type: 'EP_PREPARE_UNINSTALL' });
+  const ack = await sw.dispatchMessage({ type: 'EP_PREPARE_UNINSTALL' });
   assert.equal(ack?.ok, true, 'SW must handle EP_PREPARE_UNINSTALL message');
   sw.cachesStore.clear();
   sw.cacheOpenCalls.length = 0;
 
   await sw.dispatchFetch('https://koukenmaker.github.io/echo-pocket/index.html');
   assert.equal(sw.cachesStore.size, 0, 'SW must not recreate cache after EP_PREPARE_UNINSTALL');
+});
+
+test('Issue #36: index.html and sw.js are synced on cache version v11, and uninstall closes SW DB before acking and blocks offline audio reopen', async () => {
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const swCode = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.match(html, /styles\/main\.css\?v=11/, 'index.html must reference styles/main.css?v=11');
+  assert.match(html, /src\/app\.js\?v=11/, 'index.html must reference src/app.js?v=11');
+  assert.match(swCode, /const APP_CACHE = 'echo-pocket-shell-v11'/, 'sw.js must bump APP_CACHE to v11');
+  assert.match(swCode, /'\.\/styles\/main\.css\?v=11'/, 'sw.js SHELL_ASSETS must use v11 CSS');
+  assert.match(swCode, /'\.\/src\/app\.js\?v=11'/, 'sw.js SHELL_ASSETS must use v11 app.js');
+
+  const sw = loadServiceWorker();
+  // Trigger SW DB open via an offline audio request first
+  await sw.dispatchFetch('https://koukenmaker.github.io/echo-pocket/__offline_audio__/trk_missing.mp3');
+  const opensBefore = sw.fakeIdb.openedConnections.length;
+  assert.ok(opensBefore >= 1, 'Expected SW to have opened IndexedDB');
+
+  // EP_PREPARE_UNINSTALL must close the open DB BEFORE replying { ok: true }
+  let closedAtAckTime = 0;
+  const handler = sw.listeners.get('message');
+  const waitPromises = [];
+  await new Promise((resolve) => {
+    handler({
+      data: { type: 'EP_PREPARE_UNINSTALL' },
+      ports: [
+        {
+          postMessage: () => {
+            closedAtAckTime = sw.fakeIdb.closedConnections.length;
+            resolve();
+          },
+        },
+      ],
+      waitUntil: (p) => waitPromises.push(p),
+    });
+  });
+  await Promise.all(waitPromises);
+  assert.ok(
+    closedAtAckTime >= opensBefore,
+    `SW DB must be closed BEFORE acking EP_PREPARE_UNINSTALL (closed=${closedAtAckTime}, opened=${opensBefore})`
+  );
+
+  // Subsequent offline audio request during uninstall must return 503 without reopening IndexedDB
+  const respAfter = await sw.dispatchFetch(
+    'https://koukenmaker.github.io/echo-pocket/__offline_audio__/trk_missing.mp3'
+  );
+  assert.equal(respAfter.status, 503, 'Offline audio fetch after EP_PREPARE_UNINSTALL must return 503');
+  assert.equal(
+    sw.fakeIdb.openedConnections.length,
+    opensBefore,
+    'SW must not reopen IndexedDB after EP_PREPARE_UNINSTALL'
+  );
 });
