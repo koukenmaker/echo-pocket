@@ -70,6 +70,7 @@ const state = {
 
 const player = new AudioPlayerController();
 const desktopMedia = window.matchMedia('(min-width: 900px)');
+const reducedMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const $ = (id) => document.getElementById(id);
 
@@ -256,7 +257,7 @@ const els = {
 // ============================================================================
 
 function triggerAnimation(el, className) {
-  if (!el) return;
+  if (!el || reducedMotionMedia.matches) return;
   el.classList.remove(className);
   void el.offsetWidth;
   el.classList.add(className);
@@ -431,9 +432,26 @@ function updateMiniPlayerVisibility() {
   return showMini && wasHidden;
 }
 
+const THEME_COLOR_LIGHT = '#f5f2eb';
+const THEME_COLOR_DARK = '#121210';
+
 function applyTheme(theme) {
   const valid = theme === 'light' || theme === 'dark' ? theme : 'auto';
   document.documentElement.dataset.theme = valid;
+  document.documentElement.style.colorScheme = valid === 'auto' ? 'light dark' : valid;
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+    if (valid === 'dark') {
+      meta.setAttribute('content', THEME_COLOR_DARK);
+    } else if (valid === 'light') {
+      meta.setAttribute('content', THEME_COLOR_LIGHT);
+    } else {
+      const media = meta.getAttribute('media') || '';
+      meta.setAttribute(
+        'content',
+        media.includes('dark') ? THEME_COLOR_DARK : THEME_COLOR_LIGHT
+      );
+    }
+  });
   document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.themeOpt === valid);
   });
@@ -494,7 +512,7 @@ function getActiveLibraryPane() {
 }
 
 function animatePaneEnter(pane, slideFrom) {
-  if (!pane || !slideFrom) return;
+  if (!pane || !slideFrom || reducedMotionMedia.matches) return;
   pane.classList.remove('pane-enter-left', 'pane-enter-right');
   // Force reflow so rapid consecutive swipes re-trigger the animation cleanly
   void pane.offsetWidth;

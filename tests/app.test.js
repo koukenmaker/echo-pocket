@@ -322,4 +322,71 @@ test('Issue #14: search-filtered select-all and batch delete only affect visible
   assert.equal(stillThere.length, 1, 'Hidden previously-selected track must not be deleted');
 });
 
+test('Issue #17: reduced-motion skips animationend listener accumulation and manual theme syncs meta theme-color', async () => {
+  const app = await mountAppForTest({ reducedMotion: true });
+  const skipBackBtn = app.els('btnSkipBack');
+
+  for (let i = 0; i < 5; i += 1) {
+    skipBackBtn.click();
+  }
+  assert.equal(
+    skipBackBtn.listenerCount('animationend'),
+    0,
+    `Under prefers-reduced-motion, animationend listeners must not accumulate (got ${skipBackBtn.listenerCount('animationend')})`
+  );
+  assert.equal(
+    skipBackBtn.classList.contains('is-kick-back'),
+    false,
+    'Under prefers-reduced-motion, animation class must not stick'
+  );
+
+  // Manual theme switches must sync meta[name="theme-color"] and colorScheme
+  const darkBtn = app.doc.querySelector('[data-theme-opt="dark"]');
+  const lightBtn = app.doc.querySelector('[data-theme-opt="light"]');
+  const autoBtn = app.doc.querySelector('[data-theme-opt="auto"]');
+
+  darkBtn.click();
+  await app.flush(30);
+  assert.equal(app.metaThemeLight.getAttribute('content'), '#121210');
+  assert.equal(app.metaThemeDark.getAttribute('content'), '#121210');
+  assert.equal(app.doc.documentElement.style.colorScheme, 'dark');
+
+  lightBtn.click();
+  await app.flush(30);
+  assert.equal(app.metaThemeLight.getAttribute('content'), '#f5f2eb');
+  assert.equal(app.metaThemeDark.getAttribute('content'), '#f5f2eb');
+  assert.equal(app.doc.documentElement.style.colorScheme, 'light');
+
+  autoBtn.click();
+  await app.flush(30);
+  assert.equal(app.metaThemeLight.getAttribute('content'), '#f5f2eb');
+  assert.equal(app.metaThemeDark.getAttribute('content'), '#121210');
+});
+
+test('Issue #17: CSS includes color-mix fallback, webkit search-cancel hide, and reduced-motion eqPulse guard', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('../styles/main.css', import.meta.url), 'utf8');
+
+  assert.match(
+    css,
+    /\.mini-player\s*\{[^}]*background:\s*var\(--bg-elevated\);\s*background:\s*color-mix\(/s,
+    '.mini-player must declare solid fallback background before color-mix()'
+  );
+  assert.match(
+    css,
+    /\.tab-bar\s*\{[^}]*background:\s*var\(--bg-elevated\);\s*background:\s*color-mix\(/s,
+    '.tab-bar must declare solid fallback background before color-mix()'
+  );
+  assert.match(
+    css,
+    /\.search-input::-webkit-search-cancel-button/,
+    'CSS must suppress native WebKit search cancel button to avoid double clear buttons'
+  );
+  assert.match(
+    css,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.studio-dial\.is-playing\s+\.dial-bar/,
+    'prefers-reduced-motion block must stop .studio-dial.is-playing .dial-bar eqPulse animation'
+  );
+});
+
 
