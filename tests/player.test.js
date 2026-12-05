@@ -387,4 +387,57 @@ test('Issue #6: syncFromLibrary follows moved playing track without stopping pla
   assert.equal(player.tracks[0].id, subTrack.id);
 });
 
+test('Issue #7: A-B repeat loops back to A on ended instead of advancing track, skips seek while seeking, and avoids 0s end-of-track loop', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: true });
+  player.audio.emitLoadedMetadata(10);
+
+  // 1. Set A at track end (9.95s) and immediately set B -> must maintain >= 0.3s span without 0s loop
+  player.audio.currentTime = 9.95;
+  player.toggleAB();
+  player.toggleAB();
+  assert.equal(player.ab.active, true);
+  assert.ok(player.ab.b - player.ab.a >= 0.3, `Expected A-B span >= 0.3s, got ${player.ab.b - player.ab.a}`);
+
+  // nudgeA(+0.5) must never move A backward
+  const prevA = player.ab.a;
+  player.nudgeA(0.5);
+  assert.ok(player.ab.a >= prevA, `nudgeA(+0.5) must not move A backward (${prevA} -> ${player.ab.a})`);
+
+  // 2. While audio.seeking is true, _checkABLoop must not repeatedly re-seek
+  player.audio.seeking = true;
+  player.audio.currentTime = player.ab.b + 0.1;
+  player._checkABLoop();
+  assert.equal(player.audio.currentTime, player.ab.b + 0.1, '_checkABLoop must wait while audio.seeking is true');
+  player.audio.seeking = false;
+
+  // 3. If track fires 'ended' while A-B is active (e.g. lock screen or B at track end), loop back to A
+  player.audio.emitEnded();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(player.currentTrack.id, tracks[0].id, 'A-B active must stay on same track on ended');
+  assert.equal(player.ab.active, true, 'A-B must stay active on ended');
+  assert.equal(player.audio.currentTime, player.ab.a, 'Audio must seek back to A point on ended');
+  assert.equal(player.audio.paused, false, 'Audio must resume playing from A point');
+});
+
+test('Issue #7: timed sleep timer expires via timeupdate even if setInterval is throttled in background', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: true });
+  player.audio.emitLoadedMetadata(60);
+
+  const notices = [];
+  player.addEventListener('notice', (e) => notices.push(e.detail.message));
+
+  player.setSleepTimer('5');
+  // Simulate iOS background throttling: force endTime into the past and emit timeupdate before interval fires
+  player.sleep.endTime = Date.now() - 1000;
+  player.audio.emitTimeUpdate(12);
+
+  assert.equal(player.audio.paused, true, 'Audio must pause immediately when timeupdate sees expired sleep timer');
+  assert.equal(player.sleep.mode, 'off', 'Sleep timer must be cleared upon expiry');
+  assert.equal(player.audio.volume, 1, 'Volume must be restored to 1');
+  assert.ok(notices.some((m) => m.includes('スリープタイマー')));
+});
+
+
 

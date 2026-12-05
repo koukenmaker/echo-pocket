@@ -109,6 +109,7 @@ export class AudioPlayerController extends EventTarget {
 
     a.addEventListener('timeupdate', () => {
       if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
+      if (this._checkTimedSleepExpiry()) return;
       if (!a.paused && this.pendingSeekTime !== null && a.currentTime > 0) {
         this.pendingSeekTime = null;
       }
@@ -711,6 +712,41 @@ export class AudioPlayerController extends EventTarget {
 
   async _handleTrackEnded() {
     const token = this._loadToken;
+
+    if (this._checkTimedSleepExpiry()) {
+      return;
+    }
+
+    // Sleep timer: "End of current track"
+    if (this.sleep.mode === 'end-of-track') {
+      if (this.currentTrack) {
+        const finishedTrack = this.currentTrack;
+        this.currentTrack = { ...finishedTrack, position: 0 };
+        if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === finishedTrack.id) {
+          this.tracks[this.currentIndex] = this.currentTrack;
+        }
+        await db.updateTrackMeta(finishedTrack.id, { position: 0 }).catch(() => {});
+        if (token !== this._loadToken || !this.currentTrack) return;
+      }
+      this.cancelSleepTimer();
+      this._emit('notice', { message: 'スリープタイマーにより再生を停止しました' });
+      this._emit('state', this.getSnapshot());
+      return;
+    }
+
+    // Active A-B Repeat: loop back to A point even if B is at/near track end or rAF was paused in background
+    if (
+      this.ab.active &&
+      this.ab.a !== null &&
+      this.ab.b !== null &&
+      this.ab.b > this.ab.a &&
+      this.currentTrack
+    ) {
+      this.seekTo(this.ab.a);
+      await this.play();
+      return;
+    }
+
     // Reset finished track's resume position to 0
     if (this.currentTrack) {
       const finishedTrack = this.currentTrack;
@@ -720,14 +756,6 @@ export class AudioPlayerController extends EventTarget {
       }
       await db.updateTrackMeta(finishedTrack.id, { position: 0 }).catch(() => {});
       if (token !== this._loadToken || !this.currentTrack) return;
-    }
-
-    // Sleep timer: "End of current track"
-    if (this.sleep.mode === 'end-of-track') {
-      this.cancelSleepTimer();
-      this._emit('notice', { message: 'スリープタイマーにより再生を停止しました' });
-      this._emit('state', this.getSnapshot());
-      return;
     }
 
     // Repeat One
@@ -784,6 +812,7 @@ export class AudioPlayerController extends EventTarget {
     if (!this.currentTrack) return this.ab;
     const now = this.getCurrentTime();
     const dur = this.getDuration();
+    const minSpan = dur > 0 ? Math.min(0.3, dur) : 0.3;
 
     if (this.ab.a === null) {
       this.ab = { a: now, b: null, active: false };
@@ -793,14 +822,17 @@ export class AudioPlayerController extends EventTarget {
       if (b < a) {
         [a, b] = [b, a];
       }
-      if (b - a < 0.3) {
+      if (b - a < minSpan) {
         b = dur > 0 ? Math.min(dur, a + 1.0) : a + 1.0;
+        if (b - a < minSpan) {
+          a = Math.max(0, b - Math.max(minSpan, dur > 0 ? Math.min(1.0, dur) : 1.0));
+        }
       }
-      this.ab = { a, b, active: true };
+      this.ab = { a, b, active: b > a };
       if (now >= b || now < a) {
         this.seekTo(a);
       }
-      if (!this.audio.paused) {
+      if (!this.audio.paused && this.ab.active) {
         this._startABWatcher();
       }
     } else {
@@ -815,7 +847,13 @@ export class AudioPlayerController extends EventTarget {
   nudgeA(deltaSec) {
     if (this.ab.a === null) return;
     const dur = this.getDuration();
-    const maxA = this.ab.b !== null ? Math.max(0, this.ab.b - 0.3) : dur > 0 ? dur : Infinity;
+    const minSpan = dur > 0 ? Math.min(0.3, dur) : 0.3;
+    const maxA =
+      this.ab.b !== null
+        ? Math.max(0, this.ab.b - minSpan)
+        : dur > 0
+          ? Math.max(0, dur - minSpan)
+          : Infinity;
     this.ab = { ...this.ab, a: clamp(this.ab.a + deltaSec, 0, maxA) };
     this._emit('ab', { ab: { ...this.ab } });
   }
@@ -823,8 +861,9 @@ export class AudioPlayerController extends EventTarget {
   nudgeB(deltaSec) {
     if (this.ab.b === null) return;
     const dur = this.getDuration();
-    const minB = (this.ab.a ?? 0) + 0.3;
+    const minSpan = dur > 0 ? Math.min(0.3, dur) : 0.3;
     const maxB = dur > 0 ? dur : Infinity;
+    const minB = Math.min(maxB, (this.ab.a ?? 0) + minSpan);
     this.ab = { ...this.ab, b: clamp(this.ab.b + deltaSec, minB, maxB) };
     this._emit('ab', { ab: { ...this.ab } });
   }
@@ -837,7 +876,15 @@ export class AudioPlayerController extends EventTarget {
   }
 
   _checkABLoop() {
-    if (!this.ab.active || this.ab.a === null || this.ab.b === null) return;
+    if (
+      !this.ab.active ||
+      this.ab.a === null ||
+      this.ab.b === null ||
+      this.ab.b <= this.ab.a ||
+      this.audio.seeking
+    ) {
+      return;
+    }
     if (this.audio.currentTime >= this.ab.b) {
       try {
         this.audio.currentTime = this.ab.a;
@@ -870,6 +917,25 @@ export class AudioPlayerController extends EventTarget {
 
   // --- Sleep Timer ---
 
+  _checkTimedSleepExpiry() {
+    if (this.sleep.mode !== 'timed' || !Number.isFinite(this.sleep.endTime)) {
+      return false;
+    }
+    const rem = this.sleep.endTime - Date.now();
+    if (rem <= 0) {
+      this.audio.pause();
+      try {
+        this.audio.volume = 1;
+      } catch {
+        // ignore
+      }
+      this.cancelSleepTimer();
+      this._emit('notice', { message: 'スリープタイマーで再生を停止しました' });
+      return true;
+    }
+    return false;
+  }
+
   setSleepTimer(option) {
     this.cancelSleepTimer(false);
 
@@ -897,14 +963,10 @@ export class AudioPlayerController extends EventTarget {
     };
 
     this._sleepIntervalId = window.setInterval(() => {
-      const rem = this.sleep.endTime - Date.now();
-      if (rem <= 0) {
-        this.audio.pause();
-        this.audio.volume = 1;
-        this.cancelSleepTimer();
-        this._emit('notice', { message: 'スリープタイマーで再生を停止しました' });
+      if (this._checkTimedSleepExpiry()) {
         return;
       }
+      const rem = this.sleep.endTime - Date.now();
       // Smooth 3-second fade-out before pausing (supported on desktop/Android; gracefully ignored on iOS)
       if (rem <= 3000 && !this.audio.paused) {
         try {

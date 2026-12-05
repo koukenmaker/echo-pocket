@@ -3006,8 +3006,15 @@ function bindEvents() {
   });
   player.addEventListener('time', (e) => {
     renderTimeAndScrubber(e.detail);
+    if (e.detail?.ab?.a !== null && e.detail.duration > 0 && els.scrubberPinA.hidden) {
+      renderABControls(e.detail);
+    }
   });
   player.addEventListener('trackmeta', () => {
+    const snap = player.getSnapshot();
+    if (snap.ab.a !== null) {
+      renderABControls(snap);
+    }
     renderFolderAndTrackLists();
     renderFavoritesList();
     renderHistoryList();
