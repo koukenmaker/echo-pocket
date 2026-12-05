@@ -439,5 +439,32 @@ test('Issue #7: timed sleep timer expires via timeupdate even if setInterval is 
   assert.ok(notices.some((m) => m.includes('スリープタイマー')));
 });
 
+test('Issue #11: rapid playback rate steps and cycleRepeatMode taps apply optimistically without losing clicks', async () => {
+  const { player } = await setupEnv({ swControlled: true });
+
+  // Simulate 3 rapid +0.1 taps just like stepPlaybackRate() in src/app.js (without awaiting between taps)
+  const tap = () => {
+    const cur = Math.round((Number(player.settings.playbackRate) || 1.0) * 10) / 10;
+    const next = Math.round(Math.min(2.0, Math.max(0.5, cur + 0.1)) * 10) / 10;
+    return player.setPlaybackRate(next);
+  };
+
+  const p1 = tap();
+  const p2 = tap();
+  const p3 = tap();
+  const r1 = player.cycleRepeatMode();
+  const r2 = player.cycleRepeatMode();
+
+  await Promise.all([p1, p2, p3, r1, r2]);
+
+  assert.equal(player.settings.playbackRate, 1.3, '3 rapid +0.1 taps from 1.0 must reach 1.3');
+  assert.equal(player.audio.playbackRate, 1.3, 'Audio playbackRate must match 1.3');
+  assert.equal(player.settings.repeatMode, 'one', '2 rapid repeat taps from sequential must reach one');
+
+  const persisted = await db.getSettings();
+  assert.equal(persisted.playbackRate, 1.3, 'Persisted playbackRate must be 1.3');
+  assert.equal(persisted.repeatMode, 'one', 'Persisted repeatMode must be one');
+});
+
 
 

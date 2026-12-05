@@ -115,26 +115,67 @@ class FakeTransaction {
 
     this._aborted = false;
     this._finished = false;
+    this._started = false;
     this._queue = [];
     this._processing = false;
-
-    // Snapshot stores for transactional rollback on abort
     this._workingStores = new Map();
+
     for (const name of this.storeNames) {
       if (!db._stores.has(name)) {
         throw makeDomError('NotFoundError', `Object store not found: ${name}`);
       }
-      if (mode === 'readwrite') {
-        this._workingStores.set(name, new Map(db._stores.get(name)));
-      }
     }
 
-    // Schedule auto-commit if no requests are queued synchronously
+    db._dbRecord.txQueue.push(this);
+    this._tryStart();
+  }
+
+  _overlaps(other) {
+    for (const name of this.storeNames) {
+      if (other.storeNames.includes(name)) return true;
+    }
+    return false;
+  }
+
+  _canStart() {
+    const queue = this._db._dbRecord.txQueue;
+    for (const earlier of queue) {
+      if (earlier === this) return true;
+      if (earlier._finished) continue;
+      if ((earlier.mode === 'readwrite' || this.mode === 'readwrite') && this._overlaps(earlier)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _tryStart() {
+    if (this._started || this._finished || this._aborted) return;
+    if (!this._canStart()) return;
+    this._started = true;
+    if (this.mode === 'readwrite') {
+      for (const name of this.storeNames) {
+        this._workingStores.set(name, new Map(this._db._stores.get(name)));
+      }
+    }
     queueMicrotask(() => {
-      if (!this._processing && !this._finished && this._queue.length === 0) {
+      if (this._finished || this._aborted) return;
+      if (this._queue.length > 0 && !this._processing) {
+        this._processing = true;
+        this._drain();
+      } else if (!this._processing && this._queue.length === 0) {
         this._commit();
       }
     });
+  }
+
+  _release() {
+    const queue = this._db._dbRecord.txQueue;
+    const idx = queue.indexOf(this);
+    if (idx >= 0) queue.splice(idx, 1);
+    for (const pending of [...queue]) {
+      pending._tryStart();
+    }
   }
 
   _getStoreMap(name) {
@@ -160,6 +201,7 @@ class FakeTransaction {
     this._finished = true;
     const err = this.error || makeDomError('AbortError', 'Transaction aborted');
     this.error = err;
+    this._release();
     queueMicrotask(() => {
       this.onabort?.({ target: this });
     });
@@ -176,7 +218,7 @@ class FakeTransaction {
       onerror: null,
     };
     this._queue.push({ req, fn });
-    if (!this._processing) {
+    if (this._started && !this._processing) {
       this._processing = true;
       queueMicrotask(() => this._drain());
     }
@@ -210,6 +252,7 @@ class FakeTransaction {
         this._aborted = true;
         this._finished = true;
         this.error = err;
+        this._release();
         queueMicrotask(() => {
           this.onabort?.({ target: this });
         });
@@ -229,11 +272,13 @@ class FakeTransaction {
         }
       }
       this._finished = true;
+      this._release();
       this.oncomplete?.({ target: this });
     } catch (err) {
       this._aborted = true;
       this._finished = true;
       this.error = err;
+      this._release();
       queueMicrotask(() => {
         this.onabort?.({ target: this });
       });
@@ -244,6 +289,7 @@ class FakeTransaction {
 class FakeIDBDatabase {
   constructor(factory, name, version, dbRecord) {
     this._factory = factory;
+    this._dbRecord = dbRecord;
     this.name = name;
     this.version = version;
     this._schema = dbRecord.schema;
@@ -323,7 +369,7 @@ export class FakeIndexedDBFactory {
       let rec = this._dbs.get(name);
       const needsUpgrade = !rec || rec.version < version;
       if (!rec) {
-        rec = { version, schema: new Map(), stores: new Map() };
+        rec = { version, schema: new Map(), stores: new Map(), txQueue: [] };
         this._dbs.set(name, rec);
       }
       const db = new FakeIDBDatabase(this, name, version, rec);
