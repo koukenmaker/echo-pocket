@@ -26,7 +26,7 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles/main.css?v=8" />
+    <link rel="stylesheet" href="./styles/main.css?v=9" />
   </head>
   <body>
     <!-- Hidden file pickers (intentionally no restrictive accept attr so iOS Google Drive/OneDrive/pCloud never grey out audio or ZIP files) -->
@@ -89,6 +89,10 @@
 
           <!-- Active Player Stage -->
           <div id="playerStage" class="player-stage" hidden>
+            <button id="playerDragHandle" class="player-drag-handle" type="button" aria-label="下にスワイプしてライブラリへ戻る">
+              <span class="player-drag-pill" aria-hidden="true"></span>
+            </button>
+
             <div class="deck-visual">
               <div class="deck-top-row">
                 <button id="deckPlaylistPill" class="deck-playlist-pill" type="button" title="このフォルダを開く">
@@ -896,6 +900,6 @@
     <!-- Toast -->
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./src/app.js?v=8"></script>
+    <script type="module" src="./src/app.js?v=9"></script>
   </body>
 </html>

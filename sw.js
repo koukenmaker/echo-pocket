@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v8';
+const APP_CACHE = 'echo-pocket-shell-v9';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
@@ -15,14 +15,14 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './styles/main.css?v=8',
+  './styles/main.css?v=9',
   './src/utils.js',
   './src/range.js',
   './src/zip.js',
   './src/db.js',
   './src/demo-audio.js',
   './src/player.js',
-  './src/app.js?v=8',
+  './src/app.js?v=9',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

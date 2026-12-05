@@ -243,3 +243,33 @@ export function evaluateHorizontalSwipe({
 export function evaluateSwipeBackGesture(params) {
   return evaluateHorizontalSwipe({ thresholdPx: 72, flickMinPx: 44, ...params }) === 'right';
 }
+
+/**
+ * Evaluate whether a completed touch gesture qualifies as a vertical swipe
+ * ('down' or 'up') without colliding with horizontal scrubbing or tab swipes.
+ */
+export function evaluateVerticalSwipe({
+  dx,
+  dy,
+  durationMs = 300,
+  thresholdPx = 84,
+  flickMinPx = 46,
+  flickMaxMs = 240,
+}) {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absY === 0 || absY < absX * 1.3) return null;
+  const isLongEnough = absY >= thresholdPx;
+  const isFastFlick = absY >= flickMinPx && durationMs > 0 && durationMs <= flickMaxMs;
+  if (!isLongEnough && !isFastFlick) return null;
+  return dy > 0 ? 'down' : 'up';
+}
+
+export function evaluateSwipeDownGesture(params) {
+  return evaluateVerticalSwipe({ thresholdPx: 84, flickMinPx: 46, ...params }) === 'down';
+}
+
+export function evaluateSwipeUpGesture(params) {
+  return evaluateVerticalSwipe({ thresholdPx: 40, flickMinPx: 24, ...params }) === 'up';
+}

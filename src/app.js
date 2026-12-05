@@ -19,6 +19,8 @@ import {
   compareNatural,
   evaluateHorizontalSwipe,
   evaluateSwipeBackGesture,
+  evaluateSwipeDownGesture,
+  evaluateSwipeUpGesture,
   formatBytes,
   formatRelativeTime,
   formatTime,
@@ -82,6 +84,7 @@ const els = {
   // Player
   playerEmpty: $('playerEmpty'),
   playerStage: $('playerStage'),
+  playerDragHandle: $('playerDragHandle'),
   emptyCreateFolderBtn: $('emptyCreateFolderBtn'),
   emptyImportBtn: $('emptyImportBtn'),
   emptyDemoBtn: $('emptyDemoBtn'),
@@ -248,6 +251,14 @@ const els = {
 // Toast & Modals
 // ============================================================================
 
+function triggerAnimation(el, className) {
+  if (!el) return;
+  el.classList.remove(className);
+  void el.offsetWidth;
+  el.classList.add(className);
+  el.addEventListener('animationend', () => el.classList.remove(className), { once: true });
+}
+
 function showToast(message, durationMs = 2600) {
   els.toast.textContent = message;
   els.toast.classList.add('is-visible');
@@ -257,33 +268,64 @@ function showToast(message, durationMs = 2600) {
   }, durationMs);
 }
 
+const ALL_SHEETS = () => [
+  els.addActionSheet,
+  els.sleepSheet,
+  els.playlistModal,
+  els.playlistMenuSheet,
+  els.trackMenuSheet,
+  els.movePickerSheet,
+  els.cloudGuideSheet,
+];
+
 function openSheet(sheetEl) {
+  if (!sheetEl) return;
+  sheetEl.classList.remove('is-closing');
   sheetEl.hidden = false;
 }
 
-function closeAllSheets() {
-  [
-    els.addActionSheet,
-    els.sleepSheet,
-    els.playlistModal,
-    els.playlistMenuSheet,
-    els.trackMenuSheet,
-    els.movePickerSheet,
-    els.cloudGuideSheet,
-  ].forEach((s) => {
-    s.hidden = true;
+function closeAllSheets({ animate = false } = {}) {
+  ALL_SHEETS().forEach((s) => {
+    if (!s || s.hidden) return;
+    if (!animate) {
+      s.classList.remove('is-closing');
+      s.hidden = true;
+      return;
+    }
+    if (s.classList.contains('is-closing')) return;
+    s.classList.add('is-closing');
+    setTimeout(() => {
+      if (s.classList.contains('is-closing')) {
+        s.classList.remove('is-closing');
+        s.hidden = true;
+      }
+    }, 175);
   });
 }
 
 // ============================================================================
-// Navigation & Layout
+// Navigation & Layout (Spatial Player Sheet <-> Library Transitions)
 // ============================================================================
 
-function setActiveTab(tab) {
+let isDismissingPlayer = false;
+
+function clearPlayerDragStyles() {
+  els.viewPlayer.classList.remove('is-dragging-down', 'is-dismissing');
+  els.viewPlayer.style.transition = '';
+  els.viewPlayer.style.transform = '';
+  els.viewPlayer.style.opacity = '';
+}
+
+function setActiveTab(tab, { animate = true } = {}) {
   if (desktopMedia.matches && tab === 'player') {
     tab = 'library';
   }
+  const prevTab = state.activeTab;
+  const changed = prevTab !== tab;
   state.activeTab = tab;
+
+  clearPlayerDragStyles();
+  isDismissingPlayer = false;
 
   els.viewPlayer.classList.toggle('is-active', tab === 'player');
   els.viewLibrary.classList.toggle('is-active', tab === 'library');
@@ -296,10 +338,44 @@ function setActiveTab(tab) {
   if (tab === 'settings') {
     refreshStorageSummary();
   }
-  updateMiniPlayerVisibility();
+
+  const miniJustAppeared = updateMiniPlayerVisibility();
+
+  if (animate && changed && !desktopMedia.matches) {
+    if (tab === 'player') {
+      // Smooth upward "ぬわっと" rise from Library/Settings into Player
+      triggerAnimation(els.viewPlayer, 'is-rising');
+    } else if (tab === 'library' && prevTab === 'player') {
+      // Gentle spatial reveal of Library + rising Mini-Player
+      triggerAnimation(els.viewLibrary, 'is-revealing');
+      if (miniJustAppeared) {
+        triggerAnimation(els.miniPlayer, 'is-entering');
+      }
+    } else if (tab === 'settings') {
+      triggerAnimation(els.viewSettings, 'is-fading');
+      if (miniJustAppeared) {
+        triggerAnimation(els.miniPlayer, 'is-entering');
+      }
+    } else if (tab === 'library') {
+      triggerAnimation(els.viewLibrary, 'is-fading');
+    }
+  }
+}
+
+function dismissPlayerToLibrary() {
+  if (desktopMedia.matches || state.activeTab !== 'player' || isDismissingPlayer) return;
+  isDismissingPlayer = true;
+  els.viewPlayer.classList.remove('is-dragging-down', 'is-rising');
+  els.viewPlayer.classList.add('is-dismissing');
+
+  setTimeout(() => {
+    isDismissingPlayer = false;
+    setActiveTab('library', { animate: true });
+  }, 190);
 }
 
 function updateMiniPlayerVisibility() {
+  const wasHidden = els.miniPlayer.hidden;
   const showMini =
     !desktopMedia.matches &&
     Boolean(player.currentTrack) &&
@@ -307,6 +383,7 @@ function updateMiniPlayerVisibility() {
 
   els.miniPlayer.hidden = !showMini;
   els.viewsContainer.classList.toggle('has-miniplayer', showMini);
+  return showMini && wasHidden;
 }
 
 function applyTheme(theme) {
@@ -773,6 +850,232 @@ function bindLibrarySwipes() {
   document.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
 }
 
+/**
+ * Interactive finger-tracking swipe-down on the Player view -> smoothly glides down
+ * into the Library view (mirrors Apple Music / Podcasts sheet physics).
+ */
+function bindPlayerSwipeDown() {
+  let tracking = false;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let startTime = 0;
+  let lock = null; // null | 'vertical' | 'horizontal'
+  let suppressClickUntil = 0;
+
+  els.viewPlayer.addEventListener(
+    'click',
+    (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
+
+  const springBack = () => {
+    els.viewPlayer.classList.remove('is-dragging-down');
+    els.viewPlayer.style.transition =
+      'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
+    els.viewPlayer.style.transform = '';
+    els.viewPlayer.style.opacity = '';
+    setTimeout(() => {
+      if (!tracking && !isDismissingPlayer) {
+        els.viewPlayer.style.transition = '';
+      }
+    }, 250);
+  };
+
+  els.viewPlayer.addEventListener(
+    'touchstart',
+    (e) => {
+      if (
+        desktopMedia.matches ||
+        state.activeTab !== 'player' ||
+        isDismissingPlayer ||
+        state.isScrubbing ||
+        isAnyModalOpen() ||
+        e.touches.length !== 1
+      ) {
+        tracking = false;
+        return;
+      }
+      const target = e.target;
+      if (target?.closest?.('#scrubberWrap, .ab-dock, input, textarea, select')) {
+        tracking = false;
+        return;
+      }
+
+      const touch = e.touches[0];
+      tracking = true;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastX = startX;
+      lastY = startY;
+      startTime = Date.now();
+      lock = null;
+    },
+    { passive: true }
+  );
+
+  els.viewPlayer.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!tracking || state.activeTab !== 'player' || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      lastX = touch.clientX;
+      lastY = touch.clientY;
+      const dx = lastX - startX;
+      const dy = lastY - startY;
+
+      if (!lock) {
+        if (Math.hypot(dx, dy) < 10) return;
+        if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+          lock = 'vertical';
+        } else {
+          lock = 'horizontal';
+          return;
+        }
+      }
+
+      if (lock !== 'vertical') return;
+
+      if (dy > 0) {
+        e.preventDefault();
+        suppressClickUntil = Date.now() + 360;
+        const shiftY = dy * 0.86;
+        const scale = 1 - clamp(dy / 2200, 0, 0.045);
+        const opacity = 1 - clamp(dy / 560, 0, 0.3);
+        els.viewPlayer.classList.add('is-dragging-down');
+        els.viewPlayer.classList.remove('is-rising');
+        els.viewPlayer.style.transition = 'none';
+        els.viewPlayer.style.transform = `translateY(${shiftY}px) scale(${scale})`;
+        els.viewPlayer.style.opacity = String(opacity);
+      }
+    },
+    { passive: false }
+  );
+
+  const finishTouch = (canceled) => {
+    if (!tracking) return;
+    const dx = lastX - startX;
+    const dy = lastY - startY;
+    const durationMs = Date.now() - startTime;
+    const wasVertical = lock === 'vertical';
+
+    tracking = false;
+    lock = null;
+
+    if (wasVertical) {
+      suppressClickUntil = Date.now() + 320;
+    }
+
+    if (canceled || !wasVertical || state.activeTab !== 'player') {
+      springBack();
+      return;
+    }
+
+    if (evaluateSwipeDownGesture({ dx, dy, durationMs })) {
+      dismissPlayerToLibrary();
+    } else {
+      springBack();
+    }
+  };
+
+  els.viewPlayer.addEventListener('touchend', () => finishTouch(false), { passive: true });
+  els.viewPlayer.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
+}
+
+/**
+ * Symmetrical swipe-up gesture on the Mini-Player -> rises smoothly into the Player screen.
+ */
+function bindMiniPlayerSwipeUp() {
+  let tracking = false;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let startTime = 0;
+  let draggingUp = false;
+
+  const resetMini = () => {
+    els.miniPlayer.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)';
+    els.miniPlayer.style.transform = '';
+    setTimeout(() => {
+      els.miniPlayer.style.transition = '';
+    }, 220);
+  };
+
+  els.miniPlayer.addEventListener(
+    'touchstart',
+    (e) => {
+      if (desktopMedia.matches || e.touches.length !== 1 || isAnyModalOpen()) {
+        tracking = false;
+        return;
+      }
+      if (e.target?.closest?.('.mini-controls')) {
+        tracking = false;
+        return;
+      }
+      const touch = e.touches[0];
+      tracking = true;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastX = startX;
+      lastY = startY;
+      startTime = Date.now();
+      draggingUp = false;
+    },
+    { passive: true }
+  );
+
+  els.miniPlayer.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      lastX = touch.clientX;
+      lastY = touch.clientY;
+      const dx = lastX - startX;
+      const dy = lastY - startY;
+
+      if (!draggingUp && dy < -8 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        draggingUp = true;
+      }
+      if (draggingUp && dy < 0) {
+        e.preventDefault();
+        const shiftY = clamp(dy * 0.45, -28, 0);
+        els.miniPlayer.style.transition = 'none';
+        els.miniPlayer.style.transform = `translateY(${shiftY}px)`;
+      }
+    },
+    { passive: false }
+  );
+
+  const finishMini = (canceled) => {
+    if (!tracking) return;
+    const dx = lastX - startX;
+    const dy = lastY - startY;
+    const durationMs = Date.now() - startTime;
+    const wasDragging = draggingUp;
+    tracking = false;
+    draggingUp = false;
+
+    if (!canceled && wasDragging && evaluateSwipeUpGesture({ dx, dy, durationMs })) {
+      els.miniPlayer.style.transition = '';
+      els.miniPlayer.style.transform = '';
+      setActiveTab('player', { animate: true });
+      return;
+    }
+    if (wasDragging) resetMini();
+  };
+
+  els.miniPlayer.addEventListener('touchend', () => finishMini(false), { passive: true });
+  els.miniPlayer.addEventListener('touchcancel', () => finishMini(true), { passive: true });
+}
+
 function exitSelectionMode(rerender = true) {
   if (!state.selectionMode && state.selectedTrackIds.size === 0) return;
   state.selectionMode = false;
@@ -1191,6 +1494,9 @@ async function toggleFavorite(trackId) {
 
   await refreshLibrary(state.currentFolderId);
   renderFavoriteButton(player.getSnapshot());
+  if (updated.favorite && player.currentTrack?.id === trackId) {
+    triggerAnimation(els.btnFavoriteTrack, 'is-popping');
+  }
   showToast(updated.favorite ? '★ お気に入りに追加しました' : 'お気に入りから外しました');
 }
 
@@ -2132,6 +2438,7 @@ async function stepPlaybackRate(delta) {
   const next = Math.round(clamp(current + delta, 0.5, 2.0) * 10) / 10;
   if (next === current) return;
   await player.setPlaybackRate(next);
+  triggerAnimation(els.speedVal, 'is-bumped');
 }
 
 // ============================================================================
@@ -2288,10 +2595,21 @@ function bindEvents() {
     showToast(`配下の ${tracks.length}曲を連続再生します`);
   });
 
+  // Player top grab handle tap -> smoothly descend to Library
+  els.playerDragHandle.addEventListener('click', () => {
+    dismissPlayerToLibrary();
+  });
+
   // Player transport controls
   els.btnPlayPause.addEventListener('click', () => player.togglePlayPause());
-  els.btnSkipBack.addEventListener('click', () => player.skipBackward());
-  els.btnSkipFwd.addEventListener('click', () => player.skipForward());
+  els.btnSkipBack.addEventListener('click', () => {
+    triggerAnimation(els.btnSkipBack, 'is-kick-back');
+    player.skipBackward();
+  });
+  els.btnSkipFwd.addEventListener('click', () => {
+    triggerAnimation(els.btnSkipFwd, 'is-kick-fwd');
+    player.skipForward();
+  });
   els.btnPrevTrack.addEventListener('click', () => player.prevTrack());
   els.btnNextTrack.addEventListener('click', () => player.nextTrack());
 
@@ -2301,6 +2619,7 @@ function bindEvents() {
   els.btnSpeedReset.addEventListener('click', async () => {
     if (Math.abs((player.settings.playbackRate || 1.0) - 1.0) < 0.01) return;
     await player.setPlaybackRate(1.0);
+    triggerAnimation(els.speedVal, 'is-bumped');
     showToast('再生速度を 1.0x に戻しました');
   });
 
@@ -2663,21 +2982,13 @@ function bindEvents() {
     showToast('データとキャッシュをすべて削除しました', 3600);
   });
 
-  // Sheet close buttons & backdrop clicks
+  // Sheet close buttons & backdrop clicks (smooth fade + slide-down close)
   document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
-    btn.addEventListener('click', closeAllSheets);
+    btn.addEventListener('click', () => closeAllSheets({ animate: true }));
   });
-  [
-    els.addActionSheet,
-    els.sleepSheet,
-    els.playlistModal,
-    els.playlistMenuSheet,
-    els.trackMenuSheet,
-    els.movePickerSheet,
-    els.cloudGuideSheet,
-  ].forEach((backdrop) => {
+  ALL_SHEETS().forEach((backdrop) => {
     backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeAllSheets();
+      if (e.target === backdrop) closeAllSheets({ animate: true });
     });
   });
 
@@ -2733,7 +3044,7 @@ function bindEvents() {
     if (!els.importProgressModal.hidden) return;
 
     if (e.key === 'Escape') {
-      closeAllSheets();
+      closeAllSheets({ animate: true });
       return;
     }
     if (!player.currentTrack) return;
@@ -2744,11 +3055,17 @@ function bindEvents() {
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       if (e.shiftKey) player.prevTrack();
-      else player.skipBackward();
+      else {
+        triggerAnimation(els.btnSkipBack, 'is-kick-back');
+        player.skipBackward();
+      }
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
       if (e.shiftKey) player.nextTrack();
-      else player.skipForward();
+      else {
+        triggerAnimation(els.btnSkipFwd, 'is-kick-fwd');
+        player.skipForward();
+      }
     } else if (e.key === '[') {
       stepPlaybackRate(-0.1);
     } else if (e.key === ']') {
@@ -2778,6 +3095,8 @@ function bindEvents() {
 
   bindScrubber();
   bindLibrarySwipes();
+  bindPlayerSwipeDown();
+  bindMiniPlayerSwipeUp();
 }
 
 // ============================================================================
@@ -2849,7 +3168,7 @@ async function init() {
   }
 
   renderPlayerFull();
-  setActiveTab(desktopMedia.matches ? 'library' : 'player');
+  setActiveTab(desktopMedia.matches ? 'library' : 'player', { animate: false });
 }
 
 init().catch((err) => {

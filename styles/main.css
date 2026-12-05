@@ -2451,6 +2451,263 @@ input:focus-visible {
 }
 
 /* ==========================================================================
+   GESTURE-LINKED MOTION & MINIMAL TACTILE MICRO-ANIMATIONS
+   ========================================================================== */
+
+/* Subtle iOS-style grab pill at top of Player (visual cue for swipe-down to Library) */
+.player-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 16px;
+  margin: -4px auto -8px;
+  flex-shrink: 0;
+  touch-action: none;
+}
+
+.player-drag-pill {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  transition: width 0.16s ease, background-color 0.16s ease;
+}
+
+.player-drag-handle:active .player-drag-pill,
+.player-panel.is-dragging-down .player-drag-pill {
+  width: 44px;
+  background: var(--ink-muted);
+}
+
+/* Player panel spatial transitions ("ぬわっと上に上がっていく" / swipe-down dismiss) */
+.player-panel {
+  will-change: transform, opacity;
+  transform-origin: center top;
+}
+
+.player-panel.is-rising {
+  animation: playerRiseIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes playerRiseIn {
+  0% {
+    opacity: 0.12;
+    transform: translateY(58px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.player-panel.is-dismissing {
+  transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease !important;
+  transform: translateY(112px) scale(0.955) !important;
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+/* Library spatial reveal when descending from Player */
+.library-panel.is-revealing {
+  animation: libraryReveal 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes libraryReveal {
+  0% {
+    opacity: 0.62;
+    transform: translateY(-10px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Subtle view fade for Settings tab */
+.view-panel.is-fading {
+  animation: viewFadeIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes viewFadeIn {
+  0% {
+    opacity: 0.45;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Mini-Player smooth rise when Player collapses into Library/Settings */
+.mini-player {
+  will-change: transform, opacity;
+  touch-action: pan-x;
+}
+
+.mini-player.is-entering {
+  animation: miniPlayerRise 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes miniPlayerRise {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Studio Dial calm breathing on Play / Pause */
+.studio-dial {
+  transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.studio-dial.is-playing {
+  transform: scale(1.03);
+}
+
+/* 5-second Skip directional rotary kick */
+.transport-skip-btn svg {
+  transform-origin: center;
+}
+
+.transport-skip-btn.is-kick-back svg {
+  animation: skipKickBack 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.transport-skip-btn.is-kick-fwd svg {
+  animation: skipKickFwd 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes skipKickBack {
+  0% { transform: rotate(0deg); }
+  40% { transform: rotate(-34deg) scale(0.95); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes skipKickFwd {
+  0% { transform: rotate(0deg); }
+  40% { transform: rotate(34deg) scale(0.95); }
+  100% { transform: rotate(0deg); }
+}
+
+/* Direct speed readout crisp bump on ±0.1 step */
+.speed-readout-val {
+  display: inline-block;
+}
+
+.speed-readout-val.is-bumped {
+  animation: speedBump 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes speedBump {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+/* Delicate star pop when favoriting */
+.fav-star-btn.is-popping svg,
+.track-action-btn.is-popping svg {
+  animation: starPop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes starPop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.3); }
+  75% { transform: scale(0.92); }
+  100% { transform: scale(1); }
+}
+
+/* Collapsible search subtle drop */
+.search-box:not([hidden]) {
+  animation: searchDrop 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes searchDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Bottom Sheet smooth open + close fade/slide */
+.sheet-backdrop {
+  animation: backdropIn 0.2s ease both;
+}
+
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.sheet-backdrop.is-closing {
+  animation: backdropOut 0.17s ease forwards;
+  pointer-events: none;
+}
+
+.sheet-backdrop.is-closing .sheet-card {
+  animation: sheetFall 0.17s cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+
+@keyframes backdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes sheetFall {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+}
+
+/* Tab Bar subtle icon spring on active selection */
+.tab-btn svg {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-btn:active svg {
+  transform: scale(0.88);
+}
+
+.tab-btn.is-active svg {
+  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-panel.is-rising,
+  .library-panel.is-revealing,
+  .view-panel.is-fading,
+  .mini-player.is-entering,
+  .library-mode-pane.pane-enter-left,
+  .library-mode-pane.pane-enter-right,
+  .transport-skip-btn.is-kick-back svg,
+  .transport-skip-btn.is-kick-fwd svg,
+  .speed-readout-val.is-bumped,
+  .fav-star-btn.is-popping svg,
+  .track-action-btn.is-popping svg,
+  .search-box:not([hidden]),
+  .sheet-backdrop,
+  .sheet-card {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ==========================================================================
    RESPONSIVE DESKTOP / IPAD SPLIT LAYOUT (>= 900px)
    ========================================================================== */
 
@@ -2481,6 +2738,10 @@ input:focus-visible {
     top: 20px;
     max-width: none;
     padding-top: 0;
+  }
+
+  .player-drag-handle {
+    display: none !important;
   }
 
   .mini-player {

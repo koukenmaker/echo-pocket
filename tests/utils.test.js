@@ -6,6 +6,8 @@ import {
   compareNatural,
   evaluateHorizontalSwipe,
   evaluateSwipeBackGesture,
+  evaluateSwipeDownGesture,
+  evaluateSwipeUpGesture,
   formatBytes,
   formatRelativeTime,
   formatTime,
@@ -100,4 +102,20 @@ test('evaluateHorizontalSwipe & evaluateSwipeBackGesture handle left/right swipe
   assert.equal(evaluateSwipeBackGesture({ dx: 48, dy: 5, durationMs: 420 }), false);
   assert.equal(evaluateSwipeBackGesture({ dx: 80, dy: 70, durationMs: 200 }), false);
   assert.equal(evaluateSwipeBackGesture({ dx: -100, dy: 0, durationMs: 150 }), false);
+});
+
+test('evaluateSwipeDownGesture & evaluateSwipeUpGesture handle vertical drags and reject horizontal gestures', () => {
+  // Player swipe down -> Library
+  assert.equal(evaluateSwipeDownGesture({ dx: 10, dy: 96, durationMs: 340 }), true);
+  assert.equal(evaluateSwipeDownGesture({ dx: 8, dy: 54, durationMs: 160 }), true);
+  assert.equal(evaluateSwipeDownGesture({ dx: 5, dy: 50, durationMs: 420 }), false);
+  assert.equal(evaluateSwipeDownGesture({ dx: 80, dy: 90, durationMs: 200 }), false);
+  assert.equal(evaluateSwipeDownGesture({ dx: 0, dy: -100, durationMs: 150 }), false);
+
+  // Mini-player swipe up -> Player
+  assert.equal(evaluateSwipeUpGesture({ dx: 4, dy: -46, durationMs: 280 }), true);
+  assert.equal(evaluateSwipeUpGesture({ dx: 6, dy: -28, durationMs: 140 }), true);
+  assert.equal(evaluateSwipeUpGesture({ dx: 4, dy: -24, durationMs: 400 }), false);
+  assert.equal(evaluateSwipeUpGesture({ dx: 40, dy: -42, durationMs: 180 }), false);
+  assert.equal(evaluateSwipeUpGesture({ dx: 0, dy: 60, durationMs: 180 }), false);
 });
