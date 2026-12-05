@@ -56,3 +56,8 @@ test('buildFolderBreadcrumbs returns ordered root-to-leaf path', () => {
     ['英語のハノン上級', 'Unit 2', 'Drill A']
   );
 });
+
+test('Issue #3: canMoveFolder rejects non-existent target parent folder', () => {
+  assert.equal(canMoveFolder(sampleFolders, 'f_test', 'nonexistent_folder'), false);
+});
+

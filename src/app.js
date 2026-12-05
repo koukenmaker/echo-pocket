@@ -1979,7 +1979,7 @@ async function handleSelectedFiles(fileList) {
 
       const targetKey = state.currentFolderId || db.ROOT_FOLDER_ID;
       const existing = await db.listTracksByPlaylist(targetKey);
-      let nextOrder = existing.length;
+      let nextOrder = db.getNextTrackOrder(existing);
 
       setImportProgress(true, {
         title: `「${getFolderDisplayPath(targetKey)}」へ保存中...`,
@@ -2044,7 +2044,7 @@ async function handleSelectedFiles(fileList) {
         );
         const targetKey = leafFolder ? leafFolder.id : state.currentFolderId || db.ROOT_FOLDER_ID;
         const existing = await db.listTracksByPlaylist(targetKey);
-        let nextOrder = existing.length;
+        let nextOrder = db.getNextTrackOrder(existing);
 
         if (destinationFolderId === state.currentFolderId && leafFolder) {
           // Navigate into top created folder if flat, or keep current parent if multiple

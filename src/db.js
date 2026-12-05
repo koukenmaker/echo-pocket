@@ -143,6 +143,16 @@ function runTx(storeNames, mode, executor) {
           reject(err);
         };
 
+        const failTx = (err) => {
+          lastRequestError = err;
+          try {
+            tx.abort();
+          } catch {
+            // ignore
+          }
+          settleReject(err);
+        };
+
         tx.oncomplete = () => settleResolve(result);
         tx.onerror = (event) => {
           const reqErr = event?.target?.error || tx.error;
@@ -154,32 +164,22 @@ function runTx(storeNames, mode, executor) {
           );
         };
         try {
-          const maybePromise = executor(tx, (val) => {
-            result = val;
-          });
+          const maybePromise = executor(
+            tx,
+            (val) => {
+              result = val;
+            },
+            failTx
+          );
           if (maybePromise && typeof maybePromise.then === 'function') {
             maybePromise
               .then((val) => {
                 if (val !== undefined) result = val;
               })
-              .catch((err) => {
-                lastRequestError = err;
-                try {
-                  tx.abort();
-                } catch {
-                  // ignore
-                }
-                settleReject(err);
-              });
+              .catch(failTx);
           }
         } catch (err) {
-          lastRequestError = err;
-          try {
-            tx.abort();
-          } catch {
-            // ignore
-          }
-          settleReject(err);
+          failTx(err);
         }
       })
   );
@@ -246,15 +246,28 @@ export async function listPlaylists() {
 export async function createPlaylist(name, parentId = null) {
   const now = Date.now();
   const normalizedParent = !parentId || parentId === ROOT_FOLDER_ID ? null : parentId;
+  const trimmedName = String(name ?? '').trim();
   const playlist = {
     id: generateId('pl'),
-    name: (name || '新しいフォルダ').trim(),
+    name: trimmedName || '新しいフォルダ',
     parentId: normalizedParent,
     createdAt: now,
     updatedAt: now,
   };
-  await runTx('playlists', 'readwrite', (tx) => {
-    tx.objectStore('playlists').put(playlist);
+  await runTx('playlists', 'readwrite', (tx, _setResult, fail) => {
+    const store = tx.objectStore('playlists');
+    if (normalizedParent === null) {
+      store.put(playlist);
+      return;
+    }
+    const parentReq = store.get(normalizedParent);
+    parentReq.onsuccess = () => {
+      if (!parentReq.result) {
+        fail(new Error('親フォルダが見つかりませんでした。'));
+        return;
+      }
+      store.put(playlist);
+    };
   });
   return playlist;
 }
@@ -357,6 +370,7 @@ export function canMoveFolder(allFolders, folderId, targetParentId) {
   if (normalizedTarget === folderId) return false;
 
   if (normalizedTarget !== null) {
+    if (!allFolders.some((f) => f.id === normalizedTarget)) return false;
     const descendants = new Set(collectDescendantFolderIds(allFolders, folderId));
     if (descendants.has(normalizedTarget)) return false;
   }
@@ -397,24 +411,42 @@ export function buildIndentedFolderTree(allFolders) {
 }
 
 /**
- * Move a folder under a new parent folder (or null for root).
+ * Compute next monotonically increasing track order value so deletions never cause collisions.
+ */
+export function getNextTrackOrder(existingTracks) {
+  if (!Array.isArray(existingTracks) || existingTracks.length === 0) return 0;
+  let maxOrder = -1;
+  for (const t of existingTracks) {
+    if (Number.isFinite(t?.order) && t.order > maxOrder) {
+      maxOrder = t.order;
+    }
+  }
+  return maxOrder + 1;
+}
+
+/**
+ * Move a folder under a new parent folder (or null for root) atomically.
  */
 export async function moveFolder(folderId, targetParentId) {
-  const allFolders = await listPlaylists();
-  if (!canMoveFolder(allFolders, folderId, targetParentId)) {
-    return null;
-  }
   const normalizedTarget =
     !targetParentId || targetParentId === ROOT_FOLDER_ID ? null : targetParentId;
 
   return runTx('playlists', 'readwrite', (tx, setResult) => {
     setResult(null);
     const store = tx.objectStore('playlists');
-    const req = store.get(folderId);
-    req.onsuccess = () => {
-      if (!req.result) return;
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      const allFolders = (allReq.result || []).map((p) => ({
+        ...p,
+        parentId: p.parentId ?? null,
+      }));
+      if (!canMoveFolder(allFolders, folderId, normalizedTarget)) {
+        return;
+      }
+      const existing = allFolders.find((f) => f.id === folderId);
+      if (!existing) return;
       const updated = {
-        ...req.result,
+        ...existing,
         parentId: normalizedTarget,
         updatedAt: Date.now(),
       };
@@ -433,48 +465,75 @@ export async function moveTracks(trackIds, targetFolderId) {
   if (ids.length === 0) return 0;
 
   const targetKey = !targetFolderId || targetFolderId === ROOT_FOLDER_ID ? ROOT_FOLDER_ID : targetFolderId;
-  const existingDest = await listTracksByPlaylist(targetKey);
-  const baseOrder = existingDest.length;
 
-  const movedCount = await runTx(['tracks', 'playlists'], 'readwrite', (tx, setResult) => {
-    let nextOrder = baseOrder;
-    let moved = 0;
+  return runTx(['tracks', 'playlists', 'meta'], 'readwrite', (tx, setResult, fail) => {
     setResult(0);
     const trackStore = tx.objectStore('tracks');
-    ids.forEach((id) => {
-      const req = trackStore.get(id);
-      req.onsuccess = () => {
-        if (!req.result) return;
-        if (req.result.playlistId === targetKey) return;
-        moved += 1;
-        setResult(moved);
-        trackStore.put({
-          ...req.result,
-          playlistId: targetKey,
-          order: nextOrder,
-        });
-        nextOrder += 1;
-      };
-    });
+    const plStore = tx.objectStore('playlists');
+    const metaStore = tx.objectStore('meta');
 
-    if (targetKey !== ROOT_FOLDER_ID) {
-      const plStore = tx.objectStore('playlists');
+    const performMove = (targetPlaylistRecord) => {
+      const destReq = trackStore.index('playlistId').getAll(targetKey);
+      destReq.onsuccess = () => {
+        let nextOrder = getNextTrackOrder(destReq.result || []);
+        let moved = 0;
+        const movedIds = new Set();
+        let remaining = ids.length;
+
+        const finishMetaAndFolder = () => {
+          if (moved > 0 && targetPlaylistRecord) {
+            plStore.put({ ...targetPlaylistRecord, updatedAt: Date.now() });
+          }
+          if (movedIds.size > 0) {
+            const lastReq = metaStore.get('lastPlayback');
+            lastReq.onsuccess = () => {
+              const last = lastReq.result?.value;
+              if (last?.trackId && movedIds.has(last.trackId)) {
+                metaStore.put({
+                  key: 'lastPlayback',
+                  value: { ...last, playlistId: targetKey, updatedAt: Date.now() },
+                });
+              }
+            };
+          }
+          setResult(moved);
+        };
+
+        ids.forEach((id) => {
+          const req = trackStore.get(id);
+          req.onsuccess = () => {
+            if (req.result && req.result.playlistId !== targetKey) {
+              moved += 1;
+              movedIds.add(id);
+              trackStore.put({
+                ...req.result,
+                playlistId: targetKey,
+                order: nextOrder,
+              });
+              nextOrder += 1;
+            }
+            remaining -= 1;
+            if (remaining === 0) {
+              finishMetaAndFolder();
+            }
+          };
+        });
+      };
+    };
+
+    if (targetKey === ROOT_FOLDER_ID) {
+      performMove(null);
+    } else {
       const plReq = plStore.get(targetKey);
       plReq.onsuccess = () => {
-        if (plReq.result) {
-          plStore.put({ ...plReq.result, updatedAt: Date.now() });
+        if (!plReq.result) {
+          fail(new Error('移動先フォルダが見つかりませんでした。'));
+          return;
         }
+        performMove(plReq.result);
       };
     }
   });
-
-  // Update lastPlayback folder pointer if the last played track was moved
-  const last = await getLastPlayback();
-  if (last?.trackId && ids.includes(last.trackId)) {
-    await saveLastPlayback({ ...last, playlistId: targetKey });
-  }
-
-  return movedCount;
 }
 
 function purgeMetaReferences(metaStore, deletedTrackIds, deletedFolderIds = null) {
@@ -642,7 +701,10 @@ export async function listTracksRecursive(folderId) {
   }
 
   const ordered = [];
+  const visited = new Set();
   const visit = (fid) => {
+    if (visited.has(fid)) return;
+    visited.add(fid);
     const direct = byFolder.get(fid) || [];
     ordered.push(...direct);
     const parentMatch = fid === ROOT_FOLDER_ID ? null : fid;
@@ -700,23 +762,32 @@ export async function addTrackWithBlob({
     addedAt: Date.now(),
   };
 
-  await runTx(['tracks', 'blobs', 'playlists'], 'readwrite', (tx) => {
-    tx.objectStore('tracks').put(track);
-    tx.objectStore('blobs').put({
-      id,
-      blob: typedBlob,
-      mimeType,
-      size: typedBlob.size,
-    });
-    if (targetPlaylistId !== ROOT_FOLDER_ID) {
-      const plStore = tx.objectStore('playlists');
-      const plReq = plStore.get(targetPlaylistId);
-      plReq.onsuccess = () => {
-        if (plReq.result) {
-          plStore.put({ ...plReq.result, updatedAt: Date.now() });
-        }
-      };
+  await runTx(['tracks', 'blobs', 'playlists'], 'readwrite', (tx, _setResult, fail) => {
+    const writeTrackAndBlob = () => {
+      tx.objectStore('tracks').put(track);
+      tx.objectStore('blobs').put({
+        id,
+        blob: typedBlob,
+        mimeType,
+        size: typedBlob.size,
+      });
+    };
+
+    if (targetPlaylistId === ROOT_FOLDER_ID) {
+      writeTrackAndBlob();
+      return;
     }
+
+    const plStore = tx.objectStore('playlists');
+    const plReq = plStore.get(targetPlaylistId);
+    plReq.onsuccess = () => {
+      if (!plReq.result) {
+        fail(new Error('保存先フォルダが見つかりませんでした。'));
+        return;
+      }
+      writeTrackAndBlob();
+      plStore.put({ ...plReq.result, updatedAt: Date.now() });
+    };
   });
 
   return track;

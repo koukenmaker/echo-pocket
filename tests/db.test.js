@@ -268,3 +268,100 @@ test('Issue #2: deleteTrack and deleteTracks atomically clean playHistory and la
   assert.deepEqual(await db.getMeta('playHistory', []), []);
 });
 
+test('Issue #3: moveFolder validates target inside one transaction and listTracksRecursive survives cycles', async () => {
+  await resetDbForTest();
+  const fA = await db.createPlaylist('Folder A');
+  const fB = await db.createPlaylist('Folder B');
+
+  // Non-existent target must fail
+  assert.equal(await db.moveFolder(fA.id, 'deleted_folder_id'), null);
+
+  // Valid move must run in a single atomic readwrite transaction
+  const txLog = [];
+  fakeIdb.hooks.onTransaction = (info) => txLog.push(info);
+  const moved = await db.moveFolder(fB.id, fA.id);
+  fakeIdb.hooks.onTransaction = null;
+
+  assert.equal(moved?.parentId, fA.id);
+  assert.equal(txLog.length, 1, 'moveFolder should validate and write in one atomic transaction');
+  assert.equal(txLog[0].mode, 'readwrite');
+
+  // Inject legacy corrupted cycle A <-> B directly into store and ensure listTracksRecursive terminates
+  const plMap = fakeIdb.getRawStore(db.DB_NAME, 'playlists');
+  plMap.set(fA.id, { ...fA, parentId: fB.id });
+  plMap.set(fB.id, { ...fB, parentId: fA.id });
+  const tracks = await db.listTracksRecursive(fA.id);
+  assert.deepEqual(tracks, []);
+});
+
+test('Issue #3: moveTracks & addTrackWithBlob reject non-existent target folder and compute max(order)+1 without collisions', async () => {
+  await resetDbForTest();
+  const src = await db.createPlaylist('Src');
+  const dst = await db.createPlaylist('Dst');
+
+  const d0 = await db.addTrackWithBlob({
+    playlistId: dst.id,
+    title: 'Dest 0',
+    fileName: '0.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['0'], { type: 'audio/mpeg' }),
+    order: 0,
+  });
+  const d1 = await db.addTrackWithBlob({
+    playlistId: dst.id,
+    title: 'Dest 1',
+    fileName: '1.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['1'], { type: 'audio/mpeg' }),
+    order: 5,
+  });
+  await db.deleteTrack(d0.id); // Remaining track in dst has order: 5, length: 1
+
+  const s1 = await db.addTrackWithBlob({
+    playlistId: src.id,
+    title: 'A Moved Track',
+    fileName: 'a.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['a'], { type: 'audio/mpeg' }),
+    order: 0,
+  });
+
+  // Moving into deleted/non-existent folder must fail without orphaning s1
+  await assert.rejects(() => db.moveTracks([s1.id], 'missing_folder'), /フォルダが見つかりません/);
+  assert.equal((await db.getTrack(s1.id)).playlistId, src.id);
+
+  // Adding track into non-existent folder must fail without writing track or blob
+  await assert.rejects(
+    () =>
+      db.addTrackWithBlob({
+        playlistId: 'missing_folder',
+        title: 'Orphan',
+        fileName: 'o.mp3',
+        mimeType: 'audio/mpeg',
+        blob: new Blob(['o'], { type: 'audio/mpeg' }),
+      }),
+    /フォルダが見つかりません/
+  );
+  assert.equal(fakeIdb.getRawStore(db.DB_NAME, 'blobs').size, 2);
+
+  // Moving s1 into dst must assign order 6 (> 5), not order 1 (length)
+  const movedCount = await db.moveTracks([s1.id], dst.id);
+  assert.equal(movedCount, 1);
+  const dstTracks = await db.listTracksByPlaylist(dst.id);
+  assert.deepEqual(
+    dstTracks.map((t) => ({ id: t.id, order: t.order })),
+    [
+      { id: d1.id, order: 5 },
+      { id: s1.id, order: 6 },
+    ]
+  );
+});
+
+test('Issue #3: createPlaylist falls back on whitespace-only name and rejects non-existent parent', async () => {
+  await resetDbForTest();
+  const f = await db.createPlaylist('   ');
+  assert.equal(f.name, '新しいフォルダ');
+  await assert.rejects(() => db.createPlaylist('Child', 'missing_parent'), /フォルダが見つかりません/);
+});
+
+
