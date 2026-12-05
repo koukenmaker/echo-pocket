@@ -47,6 +47,7 @@ const state = {
   childFolders: [],
   directTracks: [],
   searchQuery: '',
+  searchOpen: false,
   reorderMode: false,
   selectionMode: false,
   selectedTrackIds: new Set(),
@@ -135,26 +136,22 @@ const els = {
   btnLockMode: $('btnLockMode'),
   lockModeVal: $('lockModeVal'),
 
-  // Library (3-mode switcher + Directory Browser + Favorites + History)
+  // Library (3-mode switcher + Minimal Directory Browser + Favorites + History)
   favCountBadge: $('favCountBadge'),
   historyCountBadge: $('historyCountBadge'),
   foldersModePane: $('foldersModePane'),
   favoritesModePane: $('favoritesModePane'),
   historyModePane: $('historyModePane'),
-  btnFolderBack: $('btnFolderBack'),
   breadcrumbTrail: $('breadcrumbTrail'),
-  uploadTargetName: $('uploadTargetName'),
-  btnCreateFolder: $('btnCreateFolder'),
-  btnImportAudio: $('btnImportAudio'),
-  btnImportZip: $('btnImportZip'),
   playlistHeaderCard: $('playlistHeaderCard'),
   playlistHeading: $('playlistHeading'),
   playlistSubmeta: $('playlistSubmeta'),
   btnPlayAllNested: $('btnPlayAllNested'),
-  btnToggleSelect: $('btnToggleSelect'),
-  btnSortNatural: $('btnSortNatural'),
-  btnToggleReorder: $('btnToggleReorder'),
+  btnToggleSearch: $('btnToggleSearch'),
+  btnOpenAddSheet: $('btnOpenAddSheet'),
   btnPlaylistMenu: $('btnPlaylistMenu'),
+  reorderBar: $('reorderBar'),
+  btnExitReorderMode: $('btnExitReorderMode'),
   selectionBar: $('selectionBar'),
   selectionCountLabel: $('selectionCountLabel'),
   btnSelectAllTracks: $('btnSelectAllTracks'),
@@ -171,6 +168,8 @@ const els = {
   libraryEmpty: $('libraryEmpty'),
   libraryEmptyTitle: $('libraryEmptyTitle'),
   libraryEmptyDesc: $('libraryEmptyDesc'),
+  libEmptyAddAudioBtn: $('libEmptyAddAudioBtn'),
+  libEmptyCreateFolderBtn: $('libEmptyCreateFolderBtn'),
   libEmptyDemoBtn: $('libEmptyDemoBtn'),
   libCloudGuideBtn: $('libCloudGuideBtn'),
   favoritesSubmeta: $('favoritesSubmeta'),
@@ -204,6 +203,11 @@ const els = {
   tabBar: $('tabBar'),
 
   // Sheets & Modals
+  addActionSheet: $('addActionSheet'),
+  addSheetTargetLabel: $('addSheetTargetLabel'),
+  btnCreateFolder: $('btnCreateFolder'),
+  btnImportAudio: $('btnImportAudio'),
+  btnImportZip: $('btnImportZip'),
   sleepSheet: $('sleepSheet'),
   playlistModal: $('playlistModal'),
   playlistModalTitle: $('playlistModalTitle'),
@@ -212,10 +216,12 @@ const els = {
   playlistNameInput: $('playlistNameInput'),
   playlistMenuSheet: $('playlistMenuSheet'),
   playlistMenuTitle: $('playlistMenuTitle'),
+  menuToggleSelect: $('menuToggleSelect'),
+  menuSortPlaylist: $('menuSortPlaylist'),
+  menuToggleReorder: $('menuToggleReorder'),
   menuMovePlaylist: $('menuMovePlaylist'),
   menuMoveAllFolderTracks: $('menuMoveAllFolderTracks'),
   menuRenamePlaylist: $('menuRenamePlaylist'),
-  menuSortPlaylist: $('menuSortPlaylist'),
   menuDeletePlaylist: $('menuDeletePlaylist'),
   trackMenuSheet: $('trackMenuSheet'),
   trackMenuTitle: $('trackMenuTitle'),
@@ -257,6 +263,7 @@ function openSheet(sheetEl) {
 
 function closeAllSheets() {
   [
+    els.addActionSheet,
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,
@@ -312,8 +319,8 @@ function applyTheme(theme) {
 
 function updateNetworkChip() {
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  els.offlineChip.classList.toggle('is-offline', isOffline);
-  els.offlineLabel.textContent = isOffline ? 'オフライン再生中' : 'オフライン保存OK';
+  els.offlineChip.hidden = !isOffline;
+  els.offlineLabel.textContent = 'オフライン';
 }
 
 // ============================================================================
@@ -486,11 +493,10 @@ async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = nu
   const prevFolderId = state.currentFolderId;
 
   state.searchQuery = '';
+  state.searchOpen = false;
   els.trackSearchInput.value = '';
-  els.trackSearchClear.hidden = true;
   state.reorderMode = false;
-  els.btnToggleReorder.classList.remove('is-active');
-  els.btnToggleReorder.setAttribute('aria-pressed', 'false');
+  els.reorderBar.hidden = true;
   exitSelectionMode(false);
 
   await refreshLibrary(normalized);
@@ -533,6 +539,7 @@ function goToParentFolder() {
 
 function isAnyModalOpen() {
   return [
+    els.addActionSheet,
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,
@@ -722,9 +729,16 @@ function exitSelectionMode(rerender = true) {
   if (!state.selectionMode && state.selectedTrackIds.size === 0) return;
   state.selectionMode = false;
   state.selectedTrackIds.clear();
-  els.btnToggleSelect.classList.remove('is-active');
-  els.btnToggleSelect.setAttribute('aria-pressed', 'false');
   els.selectionBar.hidden = true;
+  if (rerender) {
+    renderFolderAndTrackLists();
+  }
+}
+
+function exitReorderMode(rerender = true) {
+  if (!state.reorderMode) return;
+  state.reorderMode = false;
+  els.reorderBar.hidden = true;
   if (rerender) {
     renderFolderAndTrackLists();
   }
@@ -734,7 +748,7 @@ function renderSelectionBar() {
   els.selectionBar.hidden = !state.selectionMode;
   if (!state.selectionMode) return;
   const count = state.selectedTrackIds.size;
-  els.selectionCountLabel.textContent = `${count}曲を選択中`;
+  els.selectionCountLabel.textContent = `${count}曲を選択`;
   const allSelected =
     state.directTracks.length > 0 &&
     state.directTracks.every((t) => state.selectedTrackIds.has(t.id));
@@ -743,73 +757,57 @@ function renderSelectionBar() {
   els.btnBatchDeleteTracks.disabled = count === 0;
 }
 
-const HOME_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></svg>`;
+const HOME_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></svg>`;
 const FOLDER_CLOSED_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z"/></svg>`;
-const FOLDER_OPEN_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M20 19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4.2l2 2H18a2 2 0 0 1 2 2v2H8.4a2 2 0 0 0-1.9 1.4L4.6 16.5A1 1 0 0 0 5.5 18H19l1-7H8.4"/></svg>`;
+const BACK_CHEVRON_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>`;
 
 function renderBreadcrumbs() {
   const crumbs = state.currentFolderId
     ? db.buildFolderBreadcrumbs(state.allFolders, state.currentFolderId)
     : [];
 
-  els.btnFolderBack.hidden = crumbs.length === 0;
   els.breadcrumbTrail.innerHTML = '';
+  if (crumbs.length === 0) {
+    els.breadcrumbTrail.hidden = true;
+    return;
+  }
 
-  const appendNode = ({ label, depth, isCurrent, iconHtml, onClick }) => {
+  els.breadcrumbTrail.hidden = false;
+
+  // Ancestors above the current folder (current folder itself is the bold heading below)
+  const ancestors = [
+    { id: null, name: 'ライブラリ' },
+    ...crumbs.slice(0, -1).map((f) => ({ id: f.id, name: f.name })),
+  ];
+
+  ancestors.forEach((node, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '›';
+      sep.setAttribute('aria-hidden', 'true');
+      els.breadcrumbTrail.appendChild(sep);
+    }
+
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'tree-node-row';
-    if (isCurrent) btn.classList.add('is-current');
-    if (depth > 0) {
-      btn.style.paddingLeft = `${8 + (depth - 1) * 16}px`;
-      const branch = document.createElement('span');
-      branch.className = 'tree-branch';
-      branch.textContent = '└';
-      branch.setAttribute('aria-hidden', 'true');
-      btn.appendChild(branch);
+    btn.className = idx === 0 ? 'crumb-btn is-back-anchor' : 'crumb-btn';
+
+    if (idx === 0) {
+      const chev = document.createElement('span');
+      chev.innerHTML = BACK_CHEVRON_SVG;
+      chev.style.display = 'inline-grid';
+      chev.style.placeItems = 'center';
+      btn.appendChild(chev);
     }
 
-    const icon = document.createElement('span');
-    icon.className = 'tree-node-icon';
-    icon.innerHTML = iconHtml;
+    const label = document.createElement('span');
+    label.className = 'crumb-label';
+    label.textContent = node.name;
+    btn.appendChild(label);
 
-    const name = document.createElement('span');
-    name.className = 'tree-node-name';
-    name.textContent = label;
-
-    btn.append(icon, name);
-
-    if (isCurrent) {
-      const badge = document.createElement('span');
-      badge.className = 'tree-here-badge';
-      badge.textContent = '今ここ';
-      btn.appendChild(badge);
-    } else if (onClick) {
-      btn.addEventListener('click', onClick);
-    }
-
+    btn.addEventListener('click', () => navigateToFolder(node.id, { slideFrom: 'left' }));
     els.breadcrumbTrail.appendChild(btn);
-  };
-
-  // Root node
-  appendNode({
-    label: crumbs.length === 0 ? 'ライブラリ（トップ）' : 'ライブラリ',
-    depth: 0,
-    isCurrent: crumbs.length === 0,
-    iconHtml: HOME_SVG,
-    onClick: () => navigateToFolder(null, { slideFrom: 'left' }),
-  });
-
-  // Nested ancestor & current folder nodes
-  crumbs.forEach((folder, idx) => {
-    const isLast = idx === crumbs.length - 1;
-    appendNode({
-      label: folder.name,
-      depth: idx + 1,
-      isCurrent: isLast,
-      iconHtml: isLast ? FOLDER_OPEN_SVG : FOLDER_CLOSED_SVG,
-      onClick: isLast ? null : () => navigateToFolder(folder.id, { slideFrom: 'left' }),
-    });
   });
 }
 
@@ -820,9 +818,6 @@ function renderFolderHeader() {
     : state.allFolders.find((f) => f.id === state.currentFolderId);
 
   els.playlistHeading.textContent = currentFolder ? currentFolder.name : 'ライブラリ';
-  els.uploadTargetName.textContent = isRoot
-    ? 'ライブラリ（トップ）'
-    : getFolderDisplayPath(state.currentFolderId);
 
   let totalNestedTracks = state.directTracks.length;
   let totalBytes = state.directTracks.reduce((s, t) => s + (t.size || 0), 0);
@@ -842,27 +837,33 @@ function renderFolderHeader() {
   if (totalBytes > 0) parts.push(formatBytes(totalBytes));
   els.playlistSubmeta.textContent = parts.join(' ・ ');
 
-  // Show "配下を連続再生" when this folder has subfolders containing audio
+  // Show quiet "すべて再生" inline link when folder has subfolders containing audio
   const hasNestedAudioInSubfolders =
     state.childFolders.length > 0 && totalNestedTracks > state.directTracks.length;
   els.btnPlayAllNested.hidden = !hasNestedAudioInSubfolders;
 
-  // Show Select / Sort / Reorder tools contextually
   const hasAnyTracks = state.directTracks.length >= 1;
   const hasMultipleTracks = state.directTracks.length >= 2;
-  els.btnToggleSelect.hidden = !hasAnyTracks;
-  els.btnSortNatural.hidden = !hasMultipleTracks;
-  els.btnToggleReorder.hidden = !hasMultipleTracks;
-  els.btnPlaylistMenu.hidden = isRoot;
 
   if (!hasAnyTracks && state.selectionMode) {
     exitSelectionMode(false);
   }
+  if (!hasMultipleTracks && state.reorderMode) {
+    exitReorderMode(false);
+  }
+
+  // Header "..." menu is available inside any folder OR at root when root has direct tracks
+  els.btnPlaylistMenu.hidden = isRoot && !hasAnyTracks;
+  els.reorderBar.hidden = !state.reorderMode;
   renderSelectionBar();
 
-  // Show search filter when folder has >= 4 items (folders + tracks) or active query
+  // Collapsible search icon shown when folder has >= 3 items (or active search)
   const itemCount = state.childFolders.length + state.directTracks.length;
-  els.searchWrap.hidden = itemCount < 4 && !state.searchQuery;
+  const searchVisible = state.searchOpen || Boolean(state.searchQuery);
+  els.btnToggleSearch.hidden = itemCount < 3 && !searchVisible;
+  els.btnToggleSearch.classList.toggle('is-active', searchVisible);
+  els.btnToggleSearch.setAttribute('aria-pressed', String(searchVisible));
+  els.searchWrap.hidden = !searchVisible;
 }
 
 function renderFolderAndTrackLists() {
@@ -882,22 +883,23 @@ function renderFolderAndTrackLists() {
       const f = state.allFolders.find((x) => x.id === state.currentFolderId);
       els.libraryEmptyTitle.textContent = `「${f?.name || 'このフォルダ'}」は空です`;
       els.libraryEmptyDesc.innerHTML =
-        '上の<strong>「音声を追加」</strong>からこのフォルダへ直接取り込むか、<strong>「フォルダ作成」</strong>でさらにサブフォルダを作れます。';
+        'このフォルダに音声を追加したり、さらにサブフォルダを作成できます。';
     } else {
       els.libraryEmptyTitle.textContent = 'ライブラリは空です';
       els.libraryEmptyDesc.innerHTML =
-        '先に<strong>「フォルダ作成」</strong>で教材ごとのフォルダを作り、中を開いて<strong>「音声を追加」</strong>から Google Drive・OneDrive・pCloud の音声をまとめて取り込めます。';
+        '教材ごとのフォルダを作るか、音声ファイルをそのまま追加できます。';
     }
   }
 
-  // Render subfolders
+  // Render subfolders inside unified grouped list
   els.folderList.innerHTML = '';
-  els.folderSectionLabel.hidden = visibleFolders.length === 0;
+  els.folderList.hidden = visibleFolders.length === 0;
+  els.folderSectionLabel.hidden = visibleFolders.length === 0 || visibleTracks.length === 0;
 
   for (const folder of visibleFolders) {
     const stats = getFolderStats(folder.id);
     const metaParts = [];
-    if (stats.subfolderCount > 0) metaParts.push(`${stats.subfolderCount}サブフォルダ`);
+    if (stats.subfolderCount > 0) metaParts.push(`${stats.subfolderCount}フォルダ`);
     metaParts.push(`${stats.trackCount}曲`);
     if (stats.bytes > 0) metaParts.push(formatBytes(stats.bytes));
 
@@ -927,7 +929,7 @@ function renderFolderAndTrackLists() {
 
     const chevron = document.createElement('span');
     chevron.className = 'folder-chevron';
-    chevron.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
+    chevron.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
 
     openBtn.append(iconBadge, info, chevron);
     openBtn.addEventListener('click', () => navigateToFolder(folder.id, { slideFrom: 'right' }));
@@ -939,25 +941,28 @@ function renderFolderAndTrackLists() {
     menuBtn.type = 'button';
     menuBtn.className = 'track-action-btn';
     menuBtn.setAttribute('aria-label', `${folder.name} の操作`);
-    menuBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>`;
-    menuBtn.addEventListener('click', () => openFolderMenu(folder.id));
+    menuBtn.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>`;
+    menuBtn.addEventListener('click', () => openFolderMenu(folder.id, { isCurrentView: false }));
 
     actions.appendChild(menuBtn);
     li.append(openBtn, actions);
     els.folderList.appendChild(li);
   }
 
-  // Render direct audio tracks
+  // Render direct audio tracks inside unified grouped list
   els.trackList.innerHTML = '';
   els.trackSectionLabel.hidden = visibleTracks.length === 0 || visibleFolders.length === 0;
 
   if (!isEmptyFolder && visibleFolders.length === 0 && visibleTracks.length === 0 && q) {
+    els.trackList.hidden = false;
     const emptyLi = document.createElement('li');
-    emptyLi.className = 'library-empty';
-    emptyLi.innerHTML = `<p>「${escapeHtml(state.searchQuery)}」に一致する項目がありません。</p>`;
+    emptyLi.className = 'search-empty-row';
+    emptyLi.textContent = `「${state.searchQuery}」に一致する項目がありません`;
     els.trackList.appendChild(emptyLi);
     return;
   }
+
+  els.trackList.hidden = visibleTracks.length === 0;
 
   const currentKey = state.currentFolderId || db.ROOT_FOLDER_ID;
   const activePlObj = getFolderPlaylistObject(currentKey);
@@ -1217,9 +1222,10 @@ function renderFavoritesList() {
   els.favoritesSubmeta.textContent = `${favs.length}曲`;
   els.btnPlayAllFavorites.hidden = favs.length === 0;
   els.favoritesEmpty.hidden = favs.length > 0;
+  els.favoriteList.hidden = favs.length === 0;
   els.favoriteList.innerHTML = '';
 
-  const favQueueObj = { id: '__favorites__', name: '★ お気に入り' };
+  const favQueueObj = { id: '__favorites__', name: 'お気に入り' };
 
   favs.forEach((track, idx) => {
     const row = buildTrackRowElement(track, {
@@ -1246,6 +1252,7 @@ function renderHistoryList() {
     items.length > 0 ? `直近 ${items.length}件（最大5件）` : '直近5件まで自動記録';
   els.btnClearHistory.hidden = items.length === 0;
   els.historyEmpty.hidden = items.length > 0;
+  els.historyList.hidden = items.length === 0;
   els.historyList.innerHTML = '';
 
   items.forEach(({ track, playedAt }, idx) => {
@@ -1823,14 +1830,37 @@ function openFolderModal(mode, targetId = null) {
   setTimeout(() => els.playlistNameInput.focus(), 60);
 }
 
-function openFolderMenu(folderId) {
-  const folder = state.allFolders.find((f) => f.id === folderId);
-  if (!folder) return;
-  state.menuTargetFolderId = folderId;
-  els.playlistMenuTitle.textContent = folder.name;
-  const directCount = state.allTracks.filter((t) => t.playlistId === folderId).length;
-  els.menuMoveAllFolderTracks.hidden = directCount === 0;
-  els.menuMoveAllFolderTracks.textContent = `中の音声（${directCount}曲）をすべて別フォルダへ移動`;
+function openAddSheet() {
+  els.addSheetTargetLabel.textContent = state.currentFolderId
+    ? getFolderDisplayPath(state.currentFolderId)
+    : 'ライブラリ（トップ）';
+  openSheet(els.addActionSheet);
+}
+
+function openFolderMenu(folderId, { isCurrentView = false } = {}) {
+  const isRootTarget = !folderId || folderId === db.ROOT_FOLDER_ID;
+  const folder = isRootTarget ? null : state.allFolders.find((f) => f.id === folderId);
+  if (!isRootTarget && !folder) return;
+
+  const targetKey = isRootTarget ? db.ROOT_FOLDER_ID : folder.id;
+  state.menuTargetFolderId = targetKey;
+  els.playlistMenuTitle.textContent = isRootTarget ? 'ライブラリ' : folder.name;
+
+  const directCount = state.allTracks.filter(
+    (t) => (t.playlistId || db.ROOT_FOLDER_ID) === targetKey
+  ).length;
+
+  els.menuToggleSelect.hidden = !isCurrentView || directCount < 1;
+  els.menuSortPlaylist.hidden = directCount < 2;
+  els.menuToggleReorder.hidden = !isCurrentView || directCount < 2;
+  els.menuMoveAllFolderTracks.hidden = directCount < 1;
+  els.menuMoveAllFolderTracks.querySelector('.sheet-action-title').textContent = isRootTarget
+    ? `トップの音声（${directCount}曲）をフォルダへ移動`
+    : `中の音声（${directCount}曲）を別フォルダへ移動`;
+  els.menuMovePlaylist.hidden = isRootTarget;
+  els.menuRenamePlaylist.hidden = isRootTarget;
+  els.menuDeletePlaylist.hidden = isRootTarget;
+
   openSheet(els.playlistMenuSheet);
 }
 
@@ -2083,11 +2113,31 @@ function bindEvents() {
     }
   });
 
+  // Player deck folder pill -> jump straight to that folder in Library
+  els.deckPlaylistPill.addEventListener('click', async () => {
+    const plId = player.playlist?.id;
+    if (plId === '__favorites__') {
+      setActiveTab('library');
+      setLibraryMode('favorites');
+      return;
+    }
+    let folderId = null;
+    if (plId && plId.startsWith('nested:')) {
+      const raw = plId.slice('nested:'.length);
+      folderId = raw === db.ROOT_FOLDER_ID ? null : raw;
+    } else if (plId && plId !== db.ROOT_FOLDER_ID) {
+      folderId = plId;
+    }
+    setActiveTab('library');
+    setLibraryMode('folders');
+    await navigateToFolder(folderId, { slideFrom: null });
+  });
+
   // Play all favorites
   els.btnPlayAllFavorites.addEventListener('click', async () => {
     if (state.favorites.length === 0) return;
     await player.loadTrack(
-      { id: '__favorites__', name: '★ お気に入り' },
+      { id: '__favorites__', name: 'お気に入り' },
       state.favorites,
       state.favorites[0].id,
       { autoplay: true }
@@ -2104,7 +2154,7 @@ function bindEvents() {
     showToast('再生履歴をクリアしました');
   });
 
-  // File pickers
+  // File pickers & Add Action Sheet
   const triggerAudioPicker = () => {
     els.audioFileInput.value = '';
     els.audioFileInput.click();
@@ -2119,9 +2169,23 @@ function bindEvents() {
     openFolderModal('create');
   });
   els.emptyImportBtn.addEventListener('click', triggerAudioPicker);
-  els.btnCreateFolder.addEventListener('click', () => openFolderModal('create'));
-  els.btnImportAudio.addEventListener('click', triggerAudioPicker);
-  els.btnImportZip.addEventListener('click', triggerZipPicker);
+
+  els.btnOpenAddSheet.addEventListener('click', openAddSheet);
+  els.btnCreateFolder.addEventListener('click', () => {
+    closeAllSheets();
+    openFolderModal('create');
+  });
+  els.btnImportAudio.addEventListener('click', () => {
+    closeAllSheets();
+    triggerAudioPicker();
+  });
+  els.btnImportZip.addEventListener('click', () => {
+    closeAllSheets();
+    triggerZipPicker();
+  });
+
+  els.libEmptyAddAudioBtn.addEventListener('click', triggerAudioPicker);
+  els.libEmptyCreateFolderBtn.addEventListener('click', () => openFolderModal('create'));
 
   els.audioFileInput.addEventListener('change', (e) => handleSelectedFiles(e.target.files));
   els.zipFileInput.addEventListener('change', (e) => handleSelectedFiles(e.target.files));
@@ -2136,9 +2200,19 @@ function bindEvents() {
   els.emptyCloudGuideBtn.addEventListener('click', openCloudGuide);
   els.libCloudGuideBtn.addEventListener('click', openCloudGuide);
 
-  // Folder back button
-  els.btnFolderBack.addEventListener('click', () => {
-    goToParentFolder();
+  // Collapsible inline search toggle
+  els.btnToggleSearch.addEventListener('click', () => {
+    if (state.searchOpen || state.searchQuery) {
+      state.searchOpen = false;
+      state.searchQuery = '';
+      els.trackSearchInput.value = '';
+      renderFolderHeader();
+      renderFolderAndTrackLists();
+    } else {
+      state.searchOpen = true;
+      renderFolderHeader();
+      setTimeout(() => els.trackSearchInput.focus(), 40);
+    }
   });
 
   // Play all tracks recursively under current folder
@@ -2237,22 +2311,29 @@ function bindEvents() {
     });
   });
 
-  // Library toolbar
-  els.btnToggleSelect.addEventListener('click', () => {
-    if (state.selectionMode) {
-      exitSelectionMode(true);
-      return;
-    }
-    state.reorderMode = false;
-    els.btnToggleReorder.classList.remove('is-active');
-    els.btnToggleReorder.setAttribute('aria-pressed', 'false');
+  // Library header "..." menu & mode strips
+  els.btnPlaylistMenu.addEventListener('click', () => {
+    openFolderMenu(state.currentFolderId, { isCurrentView: true });
+  });
+
+  els.menuToggleSelect.addEventListener('click', () => {
+    closeAllSheets();
+    exitReorderMode(false);
     state.selectionMode = true;
     state.selectedTrackIds.clear();
-    els.btnToggleSelect.classList.add('is-active');
-    els.btnToggleSelect.setAttribute('aria-pressed', 'true');
-    renderSelectionBar();
+    renderFolderHeader();
     renderFolderAndTrackLists();
   });
+
+  els.menuToggleReorder.addEventListener('click', () => {
+    closeAllSheets();
+    exitSelectionMode(false);
+    state.reorderMode = !state.reorderMode;
+    renderFolderHeader();
+    renderFolderAndTrackLists();
+  });
+
+  els.btnExitReorderMode.addEventListener('click', () => exitReorderMode(true));
 
   els.btnSelectAllTracks.addEventListener('click', () => {
     const allSelected =
@@ -2296,29 +2377,12 @@ function bindEvents() {
     showToast(`${ids.length}曲を削除しました`);
   });
 
-  els.btnSortNatural.addEventListener('click', async () => {
-    await db.sortPlaylistTracksByName(state.currentFolderId || db.ROOT_FOLDER_ID);
-    await refreshLibrary(state.currentFolderId);
-    showToast('ファイル名順（自然順）に並べ替えました');
-  });
-
-  els.btnToggleReorder.addEventListener('click', () => {
-    exitSelectionMode(false);
-    state.reorderMode = !state.reorderMode;
-    els.btnToggleReorder.classList.toggle('is-active', state.reorderMode);
-    els.btnToggleReorder.setAttribute('aria-pressed', String(state.reorderMode));
-    renderFolderAndTrackLists();
-  });
-
-  els.btnPlaylistMenu.addEventListener('click', () => {
-    if (!state.currentFolderId) return;
-    openFolderMenu(state.currentFolderId);
-  });
-
   els.menuMovePlaylist.addEventListener('click', () => {
     const targetId = state.menuTargetFolderId;
     closeAllSheets();
-    if (targetId) openMovePicker({ type: 'folder', folderId: targetId });
+    if (targetId && targetId !== db.ROOT_FOLDER_ID) {
+      openMovePicker({ type: 'folder', folderId: targetId });
+    }
   });
 
   els.menuMoveAllFolderTracks.addEventListener('click', async () => {
@@ -2337,7 +2401,9 @@ function bindEvents() {
   els.menuRenamePlaylist.addEventListener('click', () => {
     const targetId = state.menuTargetFolderId;
     closeAllSheets();
-    if (targetId) openFolderModal('rename', targetId);
+    if (targetId && targetId !== db.ROOT_FOLDER_ID) {
+      openFolderModal('rename', targetId);
+    }
   });
 
   els.menuSortPlaylist.addEventListener('click', async () => {
@@ -2463,17 +2529,21 @@ function bindEvents() {
     }
   });
 
-  // Search filter
+  // Search filter (clear text first, or close search box when already empty)
   els.trackSearchInput.addEventListener('input', () => {
     state.searchQuery = els.trackSearchInput.value;
-    els.trackSearchClear.hidden = !state.searchQuery;
     renderFolderAndTrackLists();
   });
   els.trackSearchClear.addEventListener('click', () => {
-    state.searchQuery = '';
-    els.trackSearchInput.value = '';
-    els.trackSearchClear.hidden = true;
-    renderFolderAndTrackLists();
+    if (state.searchQuery) {
+      state.searchQuery = '';
+      els.trackSearchInput.value = '';
+      els.trackSearchInput.focus();
+      renderFolderAndTrackLists();
+    } else {
+      state.searchOpen = false;
+      renderFolderHeader();
+    }
   });
 
   // Settings segmented controls
@@ -2530,6 +2600,7 @@ function bindEvents() {
     btn.addEventListener('click', closeAllSheets);
   });
   [
+    els.addActionSheet,
     els.sleepSheet,
     els.playlistModal,
     els.playlistMenuSheet,

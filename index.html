@@ -49,13 +49,13 @@
       <!-- Header -->
       <header class="app-header">
         <div class="brand">
-          <img class="brand-icon" src="./icons/icon-192.png" alt="EchoPocket アイコン" width="30" height="30" />
+          <img class="brand-icon" src="./icons/icon-192.png" alt="EchoPocket アイコン" width="24" height="24" />
           <h1 class="brand-title">EchoPocket</h1>
         </div>
         <div class="header-status">
-          <span id="offlineChip" class="offline-chip" aria-live="polite">
+          <span id="offlineChip" class="offline-chip" aria-live="polite" hidden>
             <span class="offline-dot" aria-hidden="true"></span>
-            <span id="offlineLabel">オフライン保存OK</span>
+            <span id="offlineLabel">オフライン</span>
           </span>
         </div>
       </header>
@@ -66,30 +66,23 @@
         <section id="viewPlayer" class="view-panel player-panel is-active" aria-label="プレイヤー">
           <!-- Empty state -->
           <div id="playerEmpty" class="player-empty">
-            <img class="empty-emblem" src="./icons/icon-192.png" alt="EchoPocket" width="96" height="96" />
+            <img class="empty-emblem" src="./icons/icon-192.png" alt="EchoPocket" width="84" height="84" />
             <h2>英語音声をポケットに</h2>
             <p>
-              Google Drive・OneDrive・pCloud の音声ファイルや ZIP を端末に保存して、オフラインで快適に聞き返せます。
+              Google Drive・OneDrive・pCloud の音声を端末に保存して、オフラインで快適に聞き返せます。
             </p>
             <div class="empty-actions">
               <button id="emptyCreateFolderBtn" class="primary-btn" type="button">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-                  <path d="M12 10v6M9 13h6" />
-                </svg>
-                フォルダを作って音声を追加
+                フォルダを作って追加
               </button>
               <button id="emptyImportBtn" class="secondary-btn" type="button">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-                音声ファイル・ZIPをすぐ追加
+                音声・ZIPをすぐ追加
               </button>
-              <button id="emptyDemoBtn" class="secondary-btn" type="button">
-                テスト音声で動作を試す
+              <button id="emptyDemoBtn" class="ghost-link-btn" type="button">
+                テスト音声で試す
               </button>
               <button id="emptyCloudGuideBtn" class="cloud-guide-trigger" type="button">
-                Google Drive / OneDrive / pCloud から選ぶ手順を見る
+                クラウドからの取り込み手順
               </button>
             </div>
           </div>
@@ -98,7 +91,9 @@
           <div id="playerStage" class="player-stage" hidden>
             <div class="deck-visual">
               <div class="deck-top-row">
-                <span id="deckPlaylistPill" class="deck-playlist-pill">ライブラリ</span>
+                <button id="deckPlaylistPill" class="deck-playlist-pill" type="button" title="このフォルダを開く">
+                  ライブラリ
+                </button>
                 <div class="deck-top-right">
                   <span id="deckTrackPos" class="deck-track-pos tabular">1 / 1</span>
                   <button
@@ -108,10 +103,10 @@
                     aria-label="お気に入りに登録"
                     aria-pressed="false"
                   >
-                    <svg id="iconStarOutline" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <svg id="iconStarOutline" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                     </svg>
-                    <svg id="iconStarFilled" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" hidden>
+                    <svg id="iconStarFilled" width="19" height="19" viewBox="0 0 24 24" fill="currentColor" hidden>
                       <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                     </svg>
                   </button>
@@ -195,14 +190,14 @@
             <!-- Main Transport Controls: Prev | -5s | Play/Pause | +5s | Next -->
             <div class="transport-row">
               <button id="btnPrevTrack" class="transport-btn transport-track-btn" type="button" aria-label="前の曲">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="4" y="5" width="2.6" height="14" rx="1.3" />
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4" y="5" width="2.4" height="14" rx="1.2" />
                   <path d="M19.5 6.2a1 1 0 0 0-1.52-.85l-9.2 5.8a1 1 0 0 0 0 1.7l9.2 5.8a1 1 0 0 0 1.52-.85V6.2Z" />
                 </svg>
               </button>
 
               <button id="btnSkipBack" class="transport-btn transport-skip-btn" type="button" aria-label="5秒戻す">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
                   <path d="M3 3v5h5" />
                 </svg>
@@ -210,17 +205,17 @@
               </button>
 
               <button id="btnPlayPause" class="transport-btn transport-play-btn" type="button" aria-label="再生">
-                <svg id="iconPlay" width="32" height="32" viewBox="0 0 24 24" fill="currentColor">
+                <svg id="iconPlay" width="30" height="30" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M7.5 5.14a1.2 1.2 0 0 1 1.84-1.02l10.2 6.86a1.2 1.2 0 0 1 0 2l-10.2 6.86A1.2 1.2 0 0 1 7.5 18.8V5.14Z" />
                 </svg>
-                <svg id="iconPause" width="32" height="32" viewBox="0 0 24 24" fill="currentColor" hidden>
+                <svg id="iconPause" width="30" height="30" viewBox="0 0 24 24" fill="currentColor" hidden>
                   <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
                   <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
                 </svg>
               </button>
 
               <button id="btnSkipFwd" class="transport-btn transport-skip-btn" type="button" aria-label="5秒進める">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
                   <path d="M21 3v5h-5" />
                 </svg>
@@ -228,8 +223,8 @@
               </button>
 
               <button id="btnNextTrack" class="transport-btn transport-track-btn" type="button" aria-label="次の曲">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-                  <rect x="17.4" y="5" width="2.6" height="14" rx="1.3" />
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="17.6" y="5" width="2.4" height="14" rx="1.2" />
                   <path d="M4.5 6.2a1 1 0 0 1 1.52-.85l9.2 5.8a1 1 0 0 1 0 1.7l-9.2 5.8A1 1 0 0 1 4.5 17.8V6.2Z" />
                 </svg>
               </button>
@@ -241,7 +236,6 @@
                 −0.1
               </button>
               <button id="btnSpeedReset" class="speed-reset-btn" type="button" aria-label="再生速度を1.0倍に戻す">
-                <span>再生速度</span>
                 <span id="speedVal" class="speed-readout-val tabular">1.0x</span>
                 <span id="speedResetHint" class="speed-reset-hint" hidden>1.0へ</span>
               </button>
@@ -277,7 +271,7 @@
 
         <!-- ================= LIBRARY VIEW ================= -->
         <section id="viewLibrary" class="view-panel library-panel" aria-label="ライブラリ">
-          <!-- Library Mode Switcher: Folders | Favorites | Recent 5 History -->
+          <!-- Minimal Underline Mode Switcher: Folders | Favorites | Recent 5 History -->
           <div class="library-mode-bar" role="tablist" aria-label="ライブラリ表示切替">
             <button
               class="library-mode-btn is-active"
@@ -295,7 +289,7 @@
               aria-selected="false"
               data-libmode="favorites"
             >
-              <span>★ お気に入り</span>
+              <span>お気に入り</span>
               <span id="favCountBadge" class="mode-count tabular" hidden>0</span>
             </button>
             <button
@@ -310,108 +304,96 @@
             </button>
           </div>
 
-          <!-- Pane 1: Hierarchical Directory Browser -->
+          <!-- Pane 1: Minimal Hierarchical Directory Browser -->
           <div id="foldersModePane" class="library-mode-pane">
-            <!-- Visual Directory Location Tree Card -->
-            <div id="playlistHeaderCard" class="location-tree-card">
-              <div class="location-top-row">
-                <div class="location-top-left">
-                  <button id="btnFolderBack" class="breadcrumb-back" type="button" hidden>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="m15 18-6-6 6-6" />
+            <!-- Frameless Location Header -->
+            <div id="playlistHeaderCard" class="lib-header">
+              <nav id="breadcrumbTrail" class="crumb-trail" aria-label="上位フォルダ" hidden></nav>
+
+              <div class="lib-title-row">
+                <div class="lib-title-group">
+                  <h2 id="playlistHeading" class="lib-heading">ライブラリ</h2>
+                  <div class="lib-meta-line">
+                    <span id="playlistSubmeta" class="lib-submeta tabular">0曲</span>
+                    <button id="btnPlayAllNested" class="inline-accent-btn" type="button" hidden>
+                      すべて再生
+                    </button>
+                  </div>
+                </div>
+
+                <div class="lib-icon-actions">
+                  <button
+                    id="btnToggleSearch"
+                    class="quiet-icon-btn"
+                    type="button"
+                    aria-label="このフォルダ内を検索"
+                    aria-pressed="false"
+                    hidden
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                      <circle cx="11" cy="11" r="7" />
+                      <path d="m20 20-3.5-3.5" />
                     </svg>
-                    上の階層へ
                   </button>
-                  <span class="location-eyebrow">現在のフォルダ階層</span>
-                </div>
-                <button id="btnPlaylistMenu" class="icon-circle-btn" type="button" aria-label="このフォルダの設定" hidden>
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                    <circle cx="5" cy="12" r="2" />
-                    <circle cx="12" cy="12" r="2" />
-                    <circle cx="19" cy="12" r="2" />
-                  </svg>
-                </button>
-              </div>
-
-              <!-- Indented visual path ladder (tappable ancestors + highlighted current location) -->
-              <nav id="breadcrumbTrail" class="tree-ladder" aria-label="現在のディレクトリ構造"></nav>
-              <h2 id="playlistHeading" class="sr-only">ライブラリ</h2>
-
-              <div class="location-meta-row">
-                <div id="playlistSubmeta" class="playlist-submeta tabular">0フォルダ ・ 0曲</div>
-                <div class="playlist-tools">
-                  <button id="btnPlayAllNested" class="icon-pill-btn" type="button" hidden>
-                    ▶ 配下を連続再生
+                  <button
+                    id="btnOpenAddSheet"
+                    class="add-fab-btn"
+                    type="button"
+                    aria-label="このフォルダに音声やフォルダを追加"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                      <path d="M12 5v14M5 12h14" />
+                    </svg>
                   </button>
-                  <button id="btnToggleSelect" class="icon-pill-btn" type="button" aria-pressed="false" hidden>
-                    選択
-                  </button>
-                  <button id="btnSortNatural" class="icon-pill-btn" type="button" title="名前順（自然順）に並べ替え" hidden>
-                    名前順
-                  </button>
-                  <button id="btnToggleReorder" class="icon-pill-btn" type="button" aria-pressed="false" hidden>
-                    並替
+                  <button
+                    id="btnPlaylistMenu"
+                    class="quiet-icon-btn"
+                    type="button"
+                    aria-label="表示・フォルダの操作"
+                    hidden
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <circle cx="5" cy="12" r="1.8" />
+                      <circle cx="12" cy="12" r="1.8" />
+                      <circle cx="19" cy="12" r="1.8" />
+                    </svg>
                   </button>
                 </div>
               </div>
 
+              <!-- Collapsible Inline Search -->
               <div id="searchWrap" class="search-box" hidden>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
                   <circle cx="11" cy="11" r="7" />
                   <path d="m20 20-3.5-3.5" />
                 </svg>
-                <input id="trackSearchInput" class="search-input" type="search" placeholder="このフォルダ内を絞り込み..." />
-                <button id="trackSearchClear" class="search-clear" type="button" aria-label="検索をクリア" hidden>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                <input id="trackSearchInput" class="search-input" type="search" placeholder="フォルダ内を検索..." />
+                <button id="trackSearchClear" class="search-clear" type="button" aria-label="検索を閉じる">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
                     <path d="M18 6 6 18M6 6l12 12" />
                   </svg>
                 </button>
               </div>
             </div>
 
-            <!-- Explicit Upload Destination Cue + Contextual Directory Actions -->
-            <div class="upload-target-block">
-              <div class="upload-target-cue">
-                <span>保存先：</span>
-                <span id="uploadTargetName" class="upload-target-name">ライブラリ（トップ）</span>
-              </div>
-              <div class="import-actions">
-                <button id="btnCreateFolder" class="secondary-btn" type="button">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-                    <path d="M12 10v6M9 13h6" />
-                  </svg>
-                  フォルダ作成
-                </button>
-                <button id="btnImportAudio" class="primary-btn" type="button">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round">
-                    <path d="M12 5v14M5 12h14" />
-                  </svg>
-                  音声を追加
-                </button>
-                <button id="btnImportZip" class="secondary-btn" type="button">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 8v13H3V8" />
-                    <path d="M1 3h22v5H1z" />
-                    <path d="M10 12h4" />
-                  </svg>
-                  ZIP追加
-                </button>
-              </div>
+            <!-- Reorder Mode Inline Bar -->
+            <div id="reorderBar" class="mode-strip" hidden>
+              <span class="mode-strip-label">↑↓ ボタンで曲順を並び替え中</span>
+              <button id="btnExitReorderMode" class="inline-accent-btn" type="button">完了</button>
             </div>
 
             <!-- Batch Selection Action Bar (shown when Select Mode is active) -->
             <div id="selectionBar" class="selection-bar" hidden>
               <div class="selection-bar-top">
-                <span id="selectionCountLabel" class="selection-count tabular">0曲を選択中</span>
+                <span id="selectionCountLabel" class="selection-count tabular">0曲を選択</span>
                 <div class="selection-bar-links">
-                  <button id="btnSelectAllTracks" class="icon-pill-btn" type="button">すべて選択</button>
-                  <button id="btnExitSelectMode" class="icon-pill-btn" type="button">完了</button>
+                  <button id="btnSelectAllTracks" class="inline-text-btn" type="button">すべて選択</button>
+                  <button id="btnExitSelectMode" class="inline-accent-btn" type="button">完了</button>
                 </div>
               </div>
               <div class="selection-bar-actions">
                 <button id="btnBatchMoveTracks" class="primary-btn" type="button" disabled>
-                  別のフォルダへ移動
+                  フォルダへ移動
                 </button>
                 <button id="btnBatchDeleteTracks" class="secondary-btn danger-btn" type="button" disabled>
                   削除
@@ -419,72 +401,76 @@
               </div>
             </div>
 
-            <!-- Subfolders List -->
-            <div id="folderSectionLabel" class="list-section-label" hidden>サブフォルダ</div>
-            <ul id="folderList" class="folder-list"></ul>
+            <!-- Subfolders Grouped List -->
+            <div id="folderSectionLabel" class="list-section-label" hidden>フォルダ</div>
+            <ul id="folderList" class="grouped-list folder-list" hidden></ul>
 
-            <!-- Direct Audio Tracks List -->
-            <div id="trackSectionLabel" class="list-section-label" hidden>このフォルダの音声</div>
-            <ul id="trackList" class="track-list"></ul>
+            <!-- Direct Audio Tracks Grouped List -->
+            <div id="trackSectionLabel" class="list-section-label" hidden>音声</div>
+            <ul id="trackList" class="grouped-list track-list" hidden></ul>
 
             <div id="libraryEmpty" class="library-empty" hidden>
               <h3 id="libraryEmptyTitle">このフォルダは空です</h3>
               <p id="libraryEmptyDesc">
-                先に<strong>「フォルダ作成」</strong>で教材ごとのフォルダを作り、中を開いて<strong>「音声を追加」</strong>から Google Drive・OneDrive・pCloud の音声をまとめて取り込めます。
+                右上の <strong>＋</strong> から音声やサブフォルダを追加できます。
               </p>
-              <button id="libEmptyDemoBtn" class="secondary-btn" type="button">
-                テスト音声を追加して試す
+              <div class="empty-inline-actions">
+                <button id="libEmptyAddAudioBtn" class="primary-btn" type="button">音声を追加</button>
+                <button id="libEmptyCreateFolderBtn" class="secondary-btn" type="button">フォルダ作成</button>
+              </div>
+              <button id="libEmptyDemoBtn" class="ghost-link-btn" type="button">
+                テスト音声で試す
               </button>
               <button id="libCloudGuideBtn" class="cloud-guide-trigger" type="button">
-                クラウドから取り込む手順を見る
+                クラウドからの取り込み手順
               </button>
             </div>
           </div>
 
           <!-- Pane 2: Favorites List -->
           <div id="favoritesModePane" class="library-mode-pane" hidden>
-            <div class="playlist-header-card">
-              <div class="playlist-header-top">
-                <div class="playlist-heading-wrap">
-                  <h2 class="playlist-heading">★ お気に入り</h2>
-                  <div id="favoritesSubmeta" class="playlist-submeta tabular">0曲</div>
+            <div class="lib-header">
+              <div class="lib-title-row">
+                <div class="lib-title-group">
+                  <h2 class="lib-heading">お気に入り</h2>
+                  <div class="lib-meta-line">
+                    <span id="favoritesSubmeta" class="lib-submeta tabular">0曲</span>
+                  </div>
                 </div>
-                <div class="playlist-tools">
-                  <button id="btnPlayAllFavorites" class="icon-pill-btn" type="button" hidden>
-                    ▶ すべて再生
-                  </button>
-                </div>
+                <button id="btnPlayAllFavorites" class="inline-accent-btn" type="button" hidden>
+                  すべて再生
+                </button>
               </div>
             </div>
-            <ul id="favoriteList" class="track-list"></ul>
+            <ul id="favoriteList" class="grouped-list track-list" hidden></ul>
             <div id="favoritesEmpty" class="library-empty" hidden>
               <h3>お気に入りはまだありません</h3>
               <p>
-                よく聞き返す英語フレーズや教材トラックの <strong>☆</strong> をタップすると、ここにまとめて表示されます。
+                トラックの <strong>☆</strong> をタップすると、ここにまとめて表示されます。
               </p>
             </div>
           </div>
 
           <!-- Pane 3: Recent Playback History (Max 5) -->
           <div id="historyModePane" class="library-mode-pane" hidden>
-            <div class="playlist-header-card">
-              <div class="playlist-header-top">
-                <div class="playlist-heading-wrap">
-                  <h2 class="playlist-heading">最近の再生履歴</h2>
-                  <div id="historySubmeta" class="playlist-submeta tabular">直近5件まで自動記録</div>
+            <div class="lib-header">
+              <div class="lib-title-row">
+                <div class="lib-title-group">
+                  <h2 class="lib-heading">再生履歴</h2>
+                  <div class="lib-meta-line">
+                    <span id="historySubmeta" class="lib-submeta tabular">直近5件まで自動記録</span>
+                  </div>
                 </div>
-                <div class="playlist-tools">
-                  <button id="btnClearHistory" class="icon-pill-btn" type="button" hidden>
-                    履歴クリア
-                  </button>
-                </div>
+                <button id="btnClearHistory" class="inline-text-btn" type="button" hidden>
+                  クリア
+                </button>
               </div>
             </div>
-            <ul id="historyList" class="track-list"></ul>
+            <ul id="historyList" class="grouped-list track-list" hidden></ul>
             <div id="historyEmpty" class="library-empty" hidden>
-              <h3>まだ再生履歴がありません</h3>
+              <h3>再生履歴はまだありません</h3>
               <p>
-                再生した音声が新しい順に<strong>最大5件</strong>まで自動で並び、ワンタップで前回の続きから再開できます。
+                再生した音声が新しい順に<strong>最大5件</strong>まで自動で記録されます。
               </p>
             </div>
           </div>
@@ -567,7 +553,7 @@
               </li>
               <li class="guide-step">
                 <span class="guide-step-num">3</span>
-                <span>EchoPocket のライブラリで<strong>「フォルダ作成」</strong>（サブフォルダも作成可）→ 中を開いて<strong>「音声を追加」</strong>を押し、クラウド内のフォルダで「すべて選択」→「開く」で取り込めます。</span>
+                <span>EchoPocket のライブラリ右上の <strong>＋</strong> から<strong>「フォルダを作成」</strong>→ 中を開いて<strong>「音声ファイルを追加」</strong>を押し、クラウド内で「すべて選択」→「開く」で取り込めます。</span>
               </li>
             </ol>
             <div class="settings-actions">
@@ -621,16 +607,16 @@
         </button>
         <div class="mini-controls">
           <button id="miniSkipBack" class="mini-btn" type="button" aria-label="5秒戻す">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
               <path d="M3 3v5h5" />
             </svg>
           </button>
           <button id="miniPlayPause" class="mini-btn mini-play-btn" type="button" aria-label="再生・一時停止">
-            <svg id="miniIconPlay" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+            <svg id="miniIconPlay" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
               <path d="M7.5 5.14a1.2 1.2 0 0 1 1.84-1.02l10.2 6.86a1.2 1.2 0 0 1 0 2l-10.2 6.86A1.2 1.2 0 0 1 7.5 18.8V5.14Z" />
             </svg>
-            <svg id="miniIconPause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" hidden>
+            <svg id="miniIconPause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" hidden>
               <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
               <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
             </svg>
@@ -641,20 +627,20 @@
       <!-- Bottom Navigation Tab Bar -->
       <nav id="tabBar" class="tab-bar" aria-label="メインナビゲーション">
         <button class="tab-btn is-active" type="button" data-tab="player">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9" />
             <polygon points="10 8.5 16 12 10 15.5" fill="currentColor" stroke="none" />
           </svg>
           <span>再生中</span>
         </button>
         <button class="tab-btn" type="button" data-tab="library">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 6h16M4 12h16M4 18h10" />
           </svg>
           <span>ライブラリ</span>
         </button>
         <button class="tab-btn" type="button" data-tab="settings">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
           </svg>
@@ -664,6 +650,61 @@
     </div>
 
     <!-- ================= BOTTOM SHEETS / MODALS ================= -->
+
+    <!-- Contextual Add Sheet (clearly shows destination folder before upload/create) -->
+    <div id="addActionSheet" class="sheet-backdrop" hidden>
+      <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="addActionTitle">
+        <div class="sheet-header">
+          <div class="sheet-title-stack">
+            <h3 id="addActionTitle" class="sheet-title">追加</h3>
+            <p class="sheet-dest-cue">
+              保存先：<strong id="addSheetTargetLabel">ライブラリ（トップ）</strong>
+            </p>
+          </div>
+          <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
+        </div>
+        <div class="sheet-action-list">
+          <button id="btnImportAudio" class="sheet-action-row is-primary" type="button">
+            <span class="sheet-action-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            </span>
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">音声ファイルを追加</span>
+              <span class="sheet-action-sub">Google Drive・OneDrive・pCloud・ファイルから選択</span>
+            </span>
+          </button>
+          <button id="btnCreateFolder" class="sheet-action-row" type="button">
+            <span class="sheet-action-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+                <path d="M12 10v6M9 13h6" />
+              </svg>
+            </span>
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">新しいフォルダを作成</span>
+              <span class="sheet-action-sub">この階層にサブフォルダを作る</span>
+            </span>
+          </button>
+          <button id="btnImportZip" class="sheet-action-row" type="button">
+            <span class="sheet-action-icon">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 8v13H3V8" />
+                <path d="M1 3h22v5H1z" />
+                <path d="M10 12h4" />
+              </svg>
+            </span>
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">ZIPファイルを追加</span>
+              <span class="sheet-action-sub">フォルダ構造ごとそのまま展開して保存</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- Sleep Timer Sheet -->
     <div id="sleepSheet" class="sheet-backdrop" hidden>
@@ -712,19 +753,49 @@
       </div>
     </div>
 
-    <!-- Folder Menu Sheet -->
+    <!-- Folder & View Menu Sheet -->
     <div id="playlistMenuSheet" class="sheet-backdrop" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="playlistMenuTitle">
         <div class="sheet-header">
           <h3 id="playlistMenuTitle" class="sheet-title">フォルダ操作</h3>
           <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
         </div>
-        <div style="display: flex; flex-direction: column; gap: 10px">
-          <button id="menuMovePlaylist" class="secondary-btn" type="button">このフォルダを別の場所へ移動</button>
-          <button id="menuMoveAllFolderTracks" class="secondary-btn" type="button">中の音声をすべて別フォルダへ移動</button>
-          <button id="menuRenamePlaylist" class="secondary-btn" type="button">フォルダ名を変更する</button>
-          <button id="menuSortPlaylist" class="secondary-btn" type="button">中の音声をファイル名順に並べる</button>
-          <button id="menuDeletePlaylist" class="secondary-btn danger-btn" type="button">このフォルダと中身をすべて削除</button>
+        <div class="sheet-action-list">
+          <button id="menuToggleSelect" class="sheet-action-row" type="button" hidden>
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">複数選択（移動・削除）</span>
+            </span>
+          </button>
+          <button id="menuSortPlaylist" class="sheet-action-row" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">ファイル名順に並べる</span>
+            </span>
+          </button>
+          <button id="menuToggleReorder" class="sheet-action-row" type="button" hidden>
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">手動で曲順を並び替え</span>
+            </span>
+          </button>
+          <button id="menuMoveAllFolderTracks" class="sheet-action-row" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">中の音声をすべて別フォルダへ移動</span>
+            </span>
+          </button>
+          <button id="menuMovePlaylist" class="sheet-action-row" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">このフォルダを別の場所へ移動</span>
+            </span>
+          </button>
+          <button id="menuRenamePlaylist" class="sheet-action-row" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">フォルダ名を変更</span>
+            </span>
+          </button>
+          <button id="menuDeletePlaylist" class="sheet-action-row is-danger" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">このフォルダと中身をすべて削除</span>
+            </span>
+          </button>
         </div>
       </div>
     </div>
@@ -736,10 +807,22 @@
           <h3 id="trackMenuTitle" class="sheet-title">トラック操作</h3>
           <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
         </div>
-        <div style="display: flex; flex-direction: column; gap: 10px">
-          <button id="menuMoveTrack" class="primary-btn" type="button">別のフォルダへ移動する</button>
-          <button id="menuRenameTrack" class="secondary-btn" type="button">タイトルを変更する</button>
-          <button id="menuDeleteTrack" class="secondary-btn danger-btn" type="button">このトラックを削除</button>
+        <div class="sheet-action-list">
+          <button id="menuMoveTrack" class="sheet-action-row is-primary" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">別のフォルダへ移動</span>
+            </span>
+          </button>
+          <button id="menuRenameTrack" class="sheet-action-row" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">タイトルを変更</span>
+            </span>
+          </button>
+          <button id="menuDeleteTrack" class="sheet-action-row is-danger" type="button">
+            <span class="sheet-action-text">
+              <span class="sheet-action-title">このトラックを削除</span>
+            </span>
+          </button>
         </div>
       </div>
     </div>
@@ -748,7 +831,7 @@
     <div id="movePickerSheet" class="sheet-backdrop" hidden>
       <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="movePickerTitle">
         <div class="sheet-header">
-          <h3 id="movePickerTitle" class="sheet-title">移動先フォルダを選択</h3>
+          <h3 id="movePickerTitle" class="sheet-title">移動先を選択</h3>
           <button class="sheet-close" type="button" data-close-sheet aria-label="閉じる">✕</button>
         </div>
         <p id="movePickerDesc" class="setting-desc" style="margin: -6px 0 0"></p>
@@ -784,7 +867,7 @@
           </li>
           <li class="guide-step">
             <span class="guide-step-num">3</span>
-            <span>EchoPocket のライブラリで<strong>「フォルダ作成」</strong>（中にサブフォルダも作成可）→ フォルダを開いて<strong>「音声を追加」</strong>を押し、クラウド内のフォルダで「すべて選択」→「開く」で取り込めます。</span>
+            <span>ライブラリ右上の <strong>＋</strong> から<strong>「フォルダを作成」</strong>→ フォルダを開いて<strong>「音声ファイルを追加」</strong>を押し、クラウド内で「すべて選択」→「開く」で取り込めます。</span>
           </li>
         </ol>
         <button class="primary-btn" type="button" data-close-sheet>わかりました</button>

@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v5';
+const APP_CACHE = 'echo-pocket-shell-v6';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
