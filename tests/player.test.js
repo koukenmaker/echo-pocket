@@ -508,5 +508,94 @@ test('Issue #16: MediaSession seekbackward/seekforward prioritizes user skipSeco
   assert.equal(browser.mediaSession.metadata?.artist, 'MovedDest');
 });
 
+test('Issue #35: timeupdate at 0.2s before iOS seek completes does not wipe pendingSeekTime and retries seeking to saved position', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await db.updateTrackMeta(tracks[0].id, { position: 42 });
+  tracks[0].position = 42;
+
+  // Simulate iOS Safari ignoring currentTime assignment inside loadedmetadata, then playing from 0.2s
+  let allowSeek = false;
+  let internalTime = 0;
+  Object.defineProperty(player.audio, 'currentTime', {
+    configurable: true,
+    get: () => internalTime,
+    set: (v) => {
+      if (allowSeek) internalTime = v;
+    },
+  });
+
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: true });
+  player.audio.emitLoadedMetadata(120);
+  // Seek was ignored in loadedmetadata -> pendingSeekTime must still be 42
+  assert.equal(player.pendingSeekTime, 42);
+
+  // First timeupdate arrives while playing at 0.2s (seek still ignored once)
+  internalTime = 0.2;
+  player.audio.dispatchEvent(new Event('timeupdate'));
+  assert.equal(
+    player.pendingSeekTime,
+    42,
+    'timeupdate at 0.2s must NOT discard pendingSeekTime=42'
+  );
+
+  // Now iOS allows seek on the next retry
+  allowSeek = true;
+  internalTime = 0.4;
+  player.audio.dispatchEvent(new Event('timeupdate'));
+  assert.equal(internalTime, 42, 'Retry in timeupdate must seek audio to 42s');
+  assert.equal(player.pendingSeekTime, null, 'pendingSeekTime should clear once target is reached');
+});
+
+test('Issue #35: stale ended event during track switch does not clobber Track B, load pause preserves _wantAutoplay, and missing blob stops Track A', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: false });
+  const [t1, t2] = tracks;
+  await db.updateTrackMeta(t2.id, { position: 33 });
+  t2.position = 33;
+
+  // Start playing Track 1
+  await player.loadTrack(folder, tracks, t1.id, { autoplay: true });
+  player.audio.emitLoadedMetadata(60);
+  player.audio.currentTime = 59;
+
+  // Trigger stale ended from Track 1 right after loadTrack(t2) sets currentTrack=t2 synchronously
+  const pLoad2 = player.loadTrack(folder, tracks, t2.id, { autoplay: true });
+  player.audio.emitEnded();
+  await pLoad2;
+
+  assert.equal(player.currentTrack?.id, t2.id, 'Stale ended from Track 1 must NOT advance past Track 2');
+  const t2InDb = await db.getTrack(t2.id);
+  assert.equal(t2InDb.position, 33, 'Stale ended from Track 1 must NOT reset Track 2 saved position to 0');
+
+  // Verify pause emitted during audio.load() (readyState=0) does NOT clear _wantAutoplay
+  player._wantAutoplay = true;
+  player.audio.readyState = 0;
+  player.audio.dispatchEvent(new Event('pause'));
+  assert.equal(player._wantAutoplay, true, 'Abort-pause during source load (readyState=0) must keep _wantAutoplay');
+
+  // Test missing blob stops Track 2 audio cleanly instead of leaving old audio playing
+  player.audio.paused = false;
+  await db.deleteTrack(tracks[2].id);
+  const loadedMissing = await player.loadTrack(folder, tracks, tracks[2].id, { autoplay: true });
+  assert.equal(loadedMissing, false);
+  assert.equal(player.audio.paused, true, 'Missing blob failure must pause previous audio');
+  assert.equal(player.audio.src, '', 'Missing blob failure must clear previous audio src');
+});
+
+test('Issue #35: end-of-track sleep timer resets meta.lastPlayback.position to 0 and marks playbackState paused', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: true });
+  player.audio.emitLoadedMetadata(60);
+  player.audio.currentTime = 55;
+  await player.persistCurrentPosition();
+
+  player.setSleepTimer('end-of-track');
+  player.audio.emitEnded();
+  await new Promise((r) => setTimeout(r, 25));
+
+  const last = await db.getLastPlayback();
+  assert.equal(last?.position, 0, `end-of-track sleep must reset lastPlayback.position to 0, got ${last?.position}`);
+  assert.equal(browser.mediaSession.playbackState, 'paused');
+});
+
 
 
