@@ -17,6 +17,8 @@ import {
   cleanTrackTitle,
   clamp,
   compareNatural,
+  evaluateHorizontalSwipe,
+  evaluateSwipeBackGesture,
   formatBytes,
   formatRelativeTime,
   formatTime,
@@ -41,6 +43,7 @@ const state = {
   favorites: [],
   history: [],
   currentFolderId: null, // null = root ('__root__')
+  navHistoryStack: [null],
   childFolders: [],
   directTracks: [],
   searchQuery: '',
@@ -204,6 +207,8 @@ const els = {
   importProgressTitle: $('importProgressTitle'),
   importProgressFill: $('importProgressFill'),
   importProgressDetail: $('importProgressDetail'),
+  swipeBackIndicator: $('swipeBackIndicator'),
+  swipeBackLabel: $('swipeBackLabel'),
   toast: $('toast'),
 };
 
@@ -323,8 +328,35 @@ function getFolderStats(folderId) {
 // Library Data & Directory Browser Rendering
 // ============================================================================
 
-function setLibraryMode(mode) {
-  const valid = mode === 'favorites' || mode === 'history' ? mode : 'folders';
+const LIBRARY_MODES = ['folders', 'favorites', 'history'];
+
+function getActiveLibraryPane() {
+  if (state.libraryMode === 'favorites') return els.favoritesModePane;
+  if (state.libraryMode === 'history') return els.historyModePane;
+  return els.foldersModePane;
+}
+
+function animatePaneEnter(pane, slideFrom) {
+  if (!pane || !slideFrom) return;
+  pane.classList.remove('pane-enter-left', 'pane-enter-right');
+  // Force reflow so rapid consecutive swipes re-trigger the animation cleanly
+  void pane.offsetWidth;
+  const cls = slideFrom === 'left' ? 'pane-enter-left' : 'pane-enter-right';
+  pane.classList.add(cls);
+  pane.addEventListener(
+    'animationend',
+    () => pane.classList.remove('pane-enter-left', 'pane-enter-right'),
+    { once: true }
+  );
+}
+
+function setLibraryMode(mode, slideFrom = null) {
+  const valid = LIBRARY_MODES.includes(mode) ? mode : 'folders';
+  const prevIdx = LIBRARY_MODES.indexOf(state.libraryMode);
+  const nextIdx = LIBRARY_MODES.indexOf(valid);
+  const effectiveSlide =
+    slideFrom || (prevIdx !== nextIdx ? (nextIdx > prevIdx ? 'right' : 'left') : null);
+
   state.libraryMode = valid;
 
   els.foldersModePane.hidden = valid !== 'folders';
@@ -342,6 +374,8 @@ function setLibraryMode(mode) {
   } else if (valid === 'history') {
     renderHistoryList();
   }
+
+  animatePaneEnter(getActiveLibraryPane(), effectiveSlide);
 }
 
 async function refreshFavoritesAndHistory() {
@@ -411,14 +445,243 @@ async function refreshLibrary(targetFolderId = state.currentFolderId) {
   refreshStorageSummary();
 }
 
-async function navigateToFolder(folderId) {
+function getParentFolderLabel() {
+  if (!state.currentFolderId) return 'ライブラリ';
+  const cur = state.allFolders.find((f) => f.id === state.currentFolderId);
+  if (!cur?.parentId) return 'ライブラリ';
+  const parent = state.allFolders.find((f) => f.id === cur.parentId);
+  return parent?.name || 'ライブラリ';
+}
+
+async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = null } = {}) {
+  const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
+  const prevFolderId = state.currentFolderId;
+
   state.searchQuery = '';
   els.trackSearchInput.value = '';
   els.trackSearchClear.hidden = true;
   state.reorderMode = false;
   els.btnToggleReorder.classList.remove('is-active');
   els.btnToggleReorder.setAttribute('aria-pressed', 'false');
-  await refreshLibrary(folderId);
+
+  await refreshLibrary(normalized);
+
+  if (historyMode === 'push' && normalized !== prevFolderId) {
+    try {
+      window.history.pushState({ epFolder: normalized }, '');
+      state.navHistoryStack.push(normalized);
+    } catch {
+      // ignore restricted history environments
+    }
+  } else if (historyMode === 'replace') {
+    try {
+      window.history.replaceState({ epFolder: normalized }, '');
+      state.navHistoryStack = [normalized];
+    } catch {
+      // ignore
+    }
+  }
+
+  if (slideFrom) {
+    animatePaneEnter(els.foldersModePane, slideFrom);
+  }
+}
+
+function goToParentFolder() {
+  if (!state.currentFolderId) return;
+  const cur = state.allFolders.find((f) => f.id === state.currentFolderId);
+  const parentId = cur?.parentId ?? null;
+
+  if (
+    state.navHistoryStack.length >= 2 &&
+    state.navHistoryStack[state.navHistoryStack.length - 2] === parentId
+  ) {
+    window.history.back();
+    return;
+  }
+  navigateToFolder(parentId, { historyMode: 'replace', slideFrom: 'left' });
+}
+
+function isAnyModalOpen() {
+  return [
+    els.sleepSheet,
+    els.playlistModal,
+    els.playlistMenuSheet,
+    els.cloudGuideSheet,
+    els.importProgressModal,
+  ].some((el) => el && !el.hidden);
+}
+
+/**
+ * Bind iOS-native touch gestures in the Library view:
+ * 1. Right swipe anywhere inside a subfolder on Folders tab -> go up to parent folder
+ * 2. Left/right swipe -> switch smoothly between Folders ⇄ Favorites ⇄ History
+ */
+function bindLibrarySwipes() {
+  let tracking = false;
+  let startX = 0;
+  let startY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let startTime = 0;
+  let lock = null; // null | 'horizontal' | 'vertical'
+  let activePane = null;
+
+  const resetVisuals = (immediate = false) => {
+    if (activePane) {
+      if (immediate) {
+        activePane.style.transition = '';
+        activePane.style.transform = '';
+      } else {
+        activePane.style.transition = 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1)';
+        activePane.style.transform = '';
+        const p = activePane;
+        setTimeout(() => {
+          p.style.transition = '';
+        }, 200);
+      }
+    }
+    els.swipeBackIndicator.classList.remove('is-dragging', 'is-ready');
+    els.swipeBackIndicator.style.transform = '';
+    els.swipeBackIndicator.style.opacity = '';
+  };
+
+  els.viewLibrary.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1 || isAnyModalOpen()) {
+        tracking = false;
+        return;
+      }
+      const target = e.target;
+      if (
+        target?.closest?.('.breadcrumb-trail') ||
+        target?.closest?.('input, textarea, select')
+      ) {
+        tracking = false;
+        return;
+      }
+
+      const touch = e.touches[0];
+      tracking = true;
+      startX = touch.clientX;
+      startY = touch.clientY;
+      lastX = startX;
+      lastY = startY;
+      startTime = Date.now();
+      lock = null;
+      activePane = getActiveLibraryPane();
+    },
+    { passive: true }
+  );
+
+  els.viewLibrary.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      lastX = touch.clientX;
+      lastY = touch.clientY;
+      const dx = lastX - startX;
+      const dy = lastY - startY;
+
+      if (!lock) {
+        if (Math.hypot(dx, dy) < 12) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.3) {
+          lock = 'horizontal';
+        } else {
+          lock = 'vertical';
+          return;
+        }
+      }
+
+      if (lock !== 'horizontal') return;
+
+      const modeIdx = LIBRARY_MODES.indexOf(state.libraryMode);
+      const isFolderBack =
+        dx > 0 &&
+        state.libraryMode === 'folders' &&
+        Boolean(state.currentFolderId);
+
+      if (isFolderBack) {
+        e.preventDefault();
+        const shift = clamp(dx * 0.28, 0, 56);
+        if (activePane) {
+          activePane.style.transition = 'none';
+          activePane.style.transform = `translateX(${shift}px)`;
+        }
+        const progress = clamp(dx / 72, 0, 1);
+        els.swipeBackLabel.textContent = getParentFolderLabel();
+        els.swipeBackIndicator.classList.add('is-dragging');
+        els.swipeBackIndicator.classList.toggle('is-ready', dx >= 72);
+        els.swipeBackIndicator.style.opacity = String(clamp(progress * 1.2, 0.25, 1));
+        els.swipeBackIndicator.style.transform = `translate(${-100 + progress * 100}%, -50%)`;
+        return;
+      }
+
+      const canSwipeLeft = dx < 0 && modeIdx < LIBRARY_MODES.length - 1;
+      const canSwipeRight = dx > 0 && modeIdx > 0;
+
+      if (canSwipeLeft || canSwipeRight) {
+        e.preventDefault();
+        const shift = clamp(dx * 0.3, -64, 64);
+        if (activePane) {
+          activePane.style.transition = 'none';
+          activePane.style.transform = `translateX(${shift}px)`;
+        }
+      }
+    },
+    { passive: false }
+  );
+
+  const finishTouch = (canceled) => {
+    if (!tracking) return;
+    const dx = lastX - startX;
+    const dy = lastY - startY;
+    const durationMs = Date.now() - startTime;
+    const wasHorizontal = lock === 'horizontal';
+
+    tracking = false;
+    lock = null;
+
+    if (canceled || !wasHorizontal) {
+      resetVisuals(false);
+      return;
+    }
+
+    // 1. Right swipe inside subfolder on Folders tab -> go up to parent folder
+    if (
+      dx > 0 &&
+      state.libraryMode === 'folders' &&
+      Boolean(state.currentFolderId)
+    ) {
+      if (evaluateSwipeBackGesture({ dx, dy, durationMs })) {
+        resetVisuals(true);
+        goToParentFolder();
+        return;
+      }
+      resetVisuals(false);
+      return;
+    }
+
+    // 2. Horizontal swipe -> switch Folders ⇄ Favorites ⇄ History
+    const dir = evaluateHorizontalSwipe({ dx, dy, durationMs });
+    const modeIdx = LIBRARY_MODES.indexOf(state.libraryMode);
+    if (dir === 'left' && modeIdx < LIBRARY_MODES.length - 1) {
+      resetVisuals(true);
+      setLibraryMode(LIBRARY_MODES[modeIdx + 1], 'right');
+      return;
+    }
+    if (dir === 'right' && modeIdx > 0) {
+      resetVisuals(true);
+      setLibraryMode(LIBRARY_MODES[modeIdx - 1], 'left');
+      return;
+    }
+    resetVisuals(false);
+  };
+
+  els.viewLibrary.addEventListener('touchend', () => finishTouch(false), { passive: true });
+  els.viewLibrary.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
 }
 
 function renderBreadcrumbs() {
@@ -571,7 +834,7 @@ function renderFolderAndTrackLists() {
     chevron.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
 
     openBtn.append(iconBadge, info, chevron);
-    openBtn.addEventListener('click', () => navigateToFolder(folder.id));
+    openBtn.addEventListener('click', () => navigateToFolder(folder.id, { slideFrom: 'right' }));
 
     const actions = document.createElement('div');
     actions.className = 'folder-actions';
@@ -1570,8 +1833,7 @@ function bindEvents() {
 
   // Folder back button
   els.btnFolderBack.addEventListener('click', () => {
-    const cur = state.allFolders.find((f) => f.id === state.currentFolderId);
-    navigateToFolder(cur?.parentId ?? null);
+    goToParentFolder();
   });
 
   // Play all tracks recursively under current folder
@@ -1913,7 +2175,23 @@ function bindEvents() {
     }
   });
 
+  // Browser / iOS left-bezel edge swipe back -> step up folder hierarchy
+  window.addEventListener('popstate', (e) => {
+    if (state.navHistoryStack.length > 1) {
+      state.navHistoryStack.pop();
+    }
+    const targetFolderId =
+      e.state && Object.prototype.hasOwnProperty.call(e.state, 'epFolder')
+        ? e.state.epFolder
+        : null;
+    if (state.libraryMode !== 'folders') {
+      setLibraryMode('folders', 'left');
+    }
+    navigateToFolder(targetFolderId, { historyMode: 'none', slideFrom: 'left' });
+  });
+
   bindScrubber();
+  bindLibrarySwipes();
 }
 
 // ============================================================================
@@ -1951,6 +2229,12 @@ async function init() {
       : null;
 
   await refreshLibrary(initialFolderId);
+  try {
+    window.history.replaceState({ epFolder: state.currentFolderId }, '');
+    state.navHistoryStack = [state.currentFolderId];
+  } catch {
+    // ignore
+  }
 
   if (last?.trackId) {
     const savedTrack = await db.getTrack(last.trackId);

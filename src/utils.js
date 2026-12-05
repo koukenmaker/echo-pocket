@@ -213,3 +213,33 @@ export function formatRelativeTime(timestamp, now = Date.now()) {
   const d = new Date(timestamp);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
+
+/**
+ * Evaluate whether a completed touch gesture qualifies as a clear horizontal
+ * swipe ('right' or 'left') without colliding with vertical scrolling.
+ */
+export function evaluateHorizontalSwipe({
+  dx,
+  dy,
+  durationMs = 300,
+  thresholdPx = 64,
+  flickMinPx = 40,
+  flickMaxMs = 240,
+}) {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX === 0 || absX < absY * 1.35) return null;
+  const isLongEnough = absX >= thresholdPx;
+  const isFastFlick = absX >= flickMinPx && durationMs > 0 && durationMs <= flickMaxMs;
+  if (!isLongEnough && !isFastFlick) return null;
+  return dx > 0 ? 'right' : 'left';
+}
+
+/**
+ * Evaluate whether a completed touch gesture qualifies as a left-to-right
+ * "swipe back to parent folder" gesture without colliding with vertical scrolling.
+ */
+export function evaluateSwipeBackGesture(params) {
+  return evaluateHorizontalSwipe({ thresholdPx: 72, flickMinPx: 44, ...params }) === 'right';
+}

@@ -4,6 +4,8 @@ import {
   cleanPlaylistName,
   cleanTrackTitle,
   compareNatural,
+  evaluateHorizontalSwipe,
+  evaluateSwipeBackGesture,
   formatBytes,
   formatRelativeTime,
   formatTime,
@@ -83,4 +85,19 @@ test('formatRelativeTime produces concise Japanese relative labels', () => {
   assert.equal(formatRelativeTime(now - 5 * 60_000, now), '5分前');
   assert.equal(formatRelativeTime(now - 3 * 3600_000, now), '3時間前');
   assert.equal(formatRelativeTime(now - 2 * 86400_000, now), '2日前');
+});
+
+test('evaluateHorizontalSwipe & evaluateSwipeBackGesture handle left/right swipes and reject vertical scroll', () => {
+  assert.equal(evaluateHorizontalSwipe({ dx: 84, dy: 12, durationMs: 320 }), 'right');
+  assert.equal(evaluateHorizontalSwipe({ dx: -80, dy: 10, durationMs: 300 }), 'left');
+  assert.equal(evaluateHorizontalSwipe({ dx: -48, dy: 6, durationMs: 150 }), 'left');
+  assert.equal(evaluateHorizontalSwipe({ dx: 52, dy: 8, durationMs: 160 }), 'right');
+  assert.equal(evaluateHorizontalSwipe({ dx: 42, dy: 5, durationMs: 420 }), null);
+  assert.equal(evaluateHorizontalSwipe({ dx: 80, dy: 70, durationMs: 200 }), null);
+
+  assert.equal(evaluateSwipeBackGesture({ dx: 84, dy: 12, durationMs: 320 }), true);
+  assert.equal(evaluateSwipeBackGesture({ dx: 52, dy: 8, durationMs: 160 }), true);
+  assert.equal(evaluateSwipeBackGesture({ dx: 48, dy: 5, durationMs: 420 }), false);
+  assert.equal(evaluateSwipeBackGesture({ dx: 80, dy: 70, durationMs: 200 }), false);
+  assert.equal(evaluateSwipeBackGesture({ dx: -100, dy: 0, durationMs: 150 }), false);
 });

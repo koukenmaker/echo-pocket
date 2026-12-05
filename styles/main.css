@@ -951,12 +951,45 @@ input:focus-visible {
 .library-panel {
   gap: 14px;
   padding-top: 6px;
+  touch-action: pan-y;
+  overflow-x: clip;
 }
 
 .library-mode-pane {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  will-change: transform;
+}
+
+.library-mode-pane.pane-enter-right {
+  animation: paneEnterRight 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.library-mode-pane.pane-enter-left {
+  animation: paneEnterLeft 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes paneEnterRight {
+  from {
+    opacity: 0.55;
+    transform: translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes paneEnterLeft {
+  from {
+    opacity: 0.55;
+    transform: translateX(-26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 /* 3-Mode Library Switcher: Folders | Favorites | Recent 5 History */
@@ -2001,6 +2034,48 @@ input:focus-visible {
   font-size: 13px;
   color: var(--ink-secondary);
   word-break: break-word;
+}
+
+/* Swipe-Back Visual Pill Indicator (slides from left while swiping right in subfolders) */
+.swipe-back-indicator {
+  position: fixed;
+  left: 0;
+  top: 50%;
+  transform: translate(-110%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 65vw;
+  padding: 9px 14px 9px 10px;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-left: none;
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: var(--shadow-lg);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 70;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease,
+    background-color 0.15s ease, color 0.15s ease;
+}
+
+.swipe-back-indicator span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.swipe-back-indicator.is-dragging {
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.swipe-back-indicator.is-ready {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: transparent;
 }
 
 /* Toast Notification (top-anchored pill so it never obscures player controls) */
