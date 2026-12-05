@@ -62,6 +62,10 @@ const state = {
   isScrubbing: false,
   scrubPreviewTime: 0,
   toastTimer: null,
+  isImporting: false,
+  isSubmittingModal: false,
+  isMovingTrack: false,
+  isDeleting: false,
 };
 
 const player = new AudioPlayerController();
@@ -268,6 +272,22 @@ function showToast(message, durationMs = 2600) {
   }, durationMs);
 }
 
+function formatErrorMessage(err) {
+  if (err?.name === 'QuotaExceededError') {
+    return '端末の空き容量が不足しています';
+  }
+  return err?.message || 'もう一度お試しください';
+}
+
+function runSafeAction(label, fn) {
+  return Promise.resolve()
+    .then(fn)
+    .catch((err) => {
+      console.error(`${label} failed:`, err);
+      showToast(`${label}に失敗しました：${formatErrorMessage(err)}`, 4200);
+    });
+}
+
 const ALL_SHEETS = () => [
   els.addActionSheet,
   els.sleepSheet,
@@ -336,7 +356,7 @@ function setActiveTab(tab, { animate = true } = {}) {
   });
 
   if (tab === 'settings') {
-    refreshStorageSummary();
+    refreshStorageSummary().catch(() => {});
   }
 
   const miniJustAppeared = updateMiniPlayerVisibility();
@@ -556,7 +576,7 @@ async function refreshLibrary(targetFolderId = state.currentFolderId) {
   renderFolderAndTrackLists();
   renderFavoritesList();
   renderHistoryList();
-  refreshStorageSummary();
+  refreshStorageSummary().catch(() => {});
 }
 
 function getParentFolderLabel() {
@@ -618,7 +638,7 @@ function goToParentFolder() {
   lastFolderBackAt = Date.now();
   // Pure in-app navigation (never calls window.history.back(), preventing double-back
   // collisions with iOS WebKit's native left-bezel gesture!)
-  navigateToFolder(parentId, { slideFrom: 'left' });
+  runSafeAction('フォルダの移動', () => navigateToFolder(parentId, { slideFrom: 'left' }));
 }
 
 function isAnyModalOpen() {
@@ -1159,7 +1179,7 @@ function renderBreadcrumbs() {
       if (idx === ancestors.length - 1) {
         goToParentFolder();
       } else {
-        navigateToFolder(node.id, { slideFrom: 'left' });
+        runSafeAction('フォルダの移動', () => navigateToFolder(node.id, { slideFrom: 'left' }));
       }
     });
     els.breadcrumbTrail.appendChild(btn);
@@ -1287,7 +1307,9 @@ function renderFolderAndTrackLists() {
     chevron.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`;
 
     openBtn.append(iconBadge, info, chevron);
-    openBtn.addEventListener('click', () => navigateToFolder(folder.id, { slideFrom: 'right' }));
+    openBtn.addEventListener('click', () =>
+      runSafeAction('フォルダの表示', () => navigateToFolder(folder.id, { slideFrom: 'right' }))
+    );
 
     const actions = document.createElement('div');
     actions.className = 'folder-actions';
@@ -1390,7 +1412,7 @@ function renderFolderAndTrackLists() {
     }
 
     playArea.appendChild(info);
-    playArea.addEventListener('click', async () => {
+    playArea.addEventListener('click', () => {
       if (state.selectionMode) {
         if (state.selectedTrackIds.has(track.id)) {
           state.selectedTrackIds.delete(track.id);
@@ -1402,16 +1424,18 @@ function renderFolderAndTrackLists() {
         return;
       }
 
-      if (isCurrent) {
-        await player.togglePlayPause();
-      } else {
-        await player.loadTrack(activePlObj, state.directTracks, track.id, {
-          autoplay: true,
-        });
-      }
-      if (!desktopMedia.matches) {
-        setActiveTab('player');
-      }
+      runSafeAction('再生', async () => {
+        if (isCurrent) {
+          await player.togglePlayPause();
+        } else {
+          await player.loadTrack(activePlObj, state.directTracks, track.id, {
+            autoplay: true,
+          });
+        }
+        if (!desktopMedia.matches) {
+          setActiveTab('player');
+        }
+      });
     });
 
     li.appendChild(playArea);
@@ -1476,26 +1500,31 @@ function createStarButton(track) {
 
 async function toggleFavorite(trackId) {
   if (!trackId) return;
-  const updated = await db.toggleTrackFavorite(trackId);
-  if (!updated) return;
+  try {
+    const updated = await db.toggleTrackFavorite(trackId);
+    if (!updated) return;
 
-  // Keep player's active track & queue synced immediately
-  if (player.currentTrack?.id === trackId) {
-    player.currentTrack = { ...player.currentTrack, favorite: updated.favorite, favoritedAt: updated.favoritedAt };
-  }
-  if (Array.isArray(player.tracks)) {
-    const idx = player.tracks.findIndex((t) => t.id === trackId);
-    if (idx >= 0) {
-      player.tracks[idx] = { ...player.tracks[idx], favorite: updated.favorite, favoritedAt: updated.favoritedAt };
+    // Keep player's active track & queue synced immediately
+    if (player.currentTrack?.id === trackId) {
+      player.currentTrack = { ...player.currentTrack, favorite: updated.favorite, favoritedAt: updated.favoritedAt };
     }
-  }
+    if (Array.isArray(player.tracks)) {
+      const idx = player.tracks.findIndex((t) => t.id === trackId);
+      if (idx >= 0) {
+        player.tracks[idx] = { ...player.tracks[idx], favorite: updated.favorite, favoritedAt: updated.favoritedAt };
+      }
+    }
 
-  await refreshLibrary(state.currentFolderId);
-  renderFavoriteButton(player.getSnapshot());
-  if (updated.favorite && player.currentTrack?.id === trackId) {
-    triggerAnimation(els.btnFavoriteTrack, 'is-popping');
+    await refreshLibrary(state.currentFolderId);
+    renderFavoriteButton(player.getSnapshot());
+    if (updated.favorite && player.currentTrack?.id === trackId) {
+      triggerAnimation(els.btnFavoriteTrack, 'is-popping');
+    }
+    showToast(updated.favorite ? '★ お気に入りに追加しました' : 'お気に入りから外しました');
+  } catch (err) {
+    console.error('Toggle favorite failed:', err);
+    showToast(`お気に入り更新に失敗しました：${formatErrorMessage(err)}`, 4000);
   }
-  showToast(updated.favorite ? '★ お気に入りに追加しました' : 'お気に入りから外しました');
 }
 
 function buildTrackRowElement(track, { indexLabel, folderPath, timeAgoLabel = '', onPlay }) {
@@ -1565,7 +1594,7 @@ function buildTrackRowElement(track, { indexLabel, folderPath, timeAgoLabel = ''
   }
 
   playArea.append(badge, info);
-  playArea.addEventListener('click', onPlay);
+  playArea.addEventListener('click', () => runSafeAction('再生', onPlay));
 
   const actions = document.createElement('div');
   actions.className = 'track-item-actions';
@@ -1640,16 +1669,25 @@ function renderHistoryList() {
 }
 
 async function moveTrack(index, direction) {
+  if (state.isMovingTrack) return;
   const targetIdx = index + direction;
   if (targetIdx < 0 || targetIdx >= state.directTracks.length) return;
-  const copy = [...state.directTracks];
-  const [item] = copy.splice(index, 1);
-  copy.splice(targetIdx, 0, item);
-  await db.reorderTracks(
-    state.currentFolderId || db.ROOT_FOLDER_ID,
-    copy.map((t) => t.id)
-  );
-  await refreshLibrary(state.currentFolderId);
+  state.isMovingTrack = true;
+  try {
+    const copy = [...state.directTracks];
+    const [item] = copy.splice(index, 1);
+    copy.splice(targetIdx, 0, item);
+    await db.reorderTracks(
+      state.currentFolderId || db.ROOT_FOLDER_ID,
+      copy.map((t) => t.id)
+    );
+    await refreshLibrary(state.currentFolderId);
+  } catch (err) {
+    console.error('Move track order failed:', err);
+    showToast(`曲順の変更に失敗しました：${formatErrorMessage(err)}`, 4000);
+  } finally {
+    state.isMovingTrack = false;
+  }
 }
 
 function escapeHtml(str) {
@@ -1945,6 +1983,11 @@ function setImportProgress(visible, { title = '', percent = 0, detail = '' } = {
 }
 
 async function handleSelectedFiles(fileList) {
+  if (state.isImporting) {
+    showToast('取り込み処理を実行中です。完了までお待ちください');
+    return;
+  }
+
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
 
@@ -1968,107 +2011,47 @@ async function handleSelectedFiles(fileList) {
   }
 
   els.uninstallDoneBox.hidden = true;
+  state.isImporting = true;
 
+  const importBaseFolderId = state.currentFolderId;
   let totalAdded = 0;
-  let destinationFolderId = state.currentFolderId;
+  let destinationFolderId = importBaseFolderId;
   let firstImportedTrack = null;
   let firstImportedFolderId = null;
+  let importError = null;
 
   try {
-    // 1. Direct audio files -> save right into the currently open folder (or root)
-    if (audioFiles.length > 0) {
-      audioFiles.sort((a, b) => compareNatural(a.name, b.name));
+    try {
+      // 1. Direct audio files -> save right into the folder active when import started (or root)
+      if (audioFiles.length > 0) {
+        audioFiles.sort((a, b) => compareNatural(a.name, b.name));
 
-      const targetKey = state.currentFolderId || db.ROOT_FOLDER_ID;
-      const existing = await db.listTracksByPlaylist(targetKey);
-      let nextOrder = db.getNextTrackOrder(existing);
-
-      setImportProgress(true, {
-        title: `「${getFolderDisplayPath(targetKey)}」へ保存中...`,
-        percent: 5,
-        detail: `0 / ${audioFiles.length} 曲`,
-      });
-
-      for (let i = 0; i < audioFiles.length; i += 1) {
-        const file = audioFiles[i];
-        const mimeType = inferAudioMimeType(file.name, file.type);
-        const title = cleanTrackTitle(file.name);
-
-        setImportProgress(true, {
-          percent: Math.round(((i + 0.5) / audioFiles.length) * 100),
-          detail: `${i + 1} / ${audioFiles.length} 曲：${title}`,
-        });
-
-        const track = await db.addTrackWithBlob({
-          playlistId: targetKey,
-          title,
-          fileName: file.name,
-          mimeType,
-          blob: file,
-          order: nextOrder,
-        });
-        nextOrder += 1;
-        totalAdded += 1;
-
-        if (!firstImportedTrack) {
-          firstImportedTrack = track;
-          firstImportedFolderId = targetKey;
-        }
-      }
-    }
-
-    // 2. ZIP archives -> reproduce nested folder hierarchy right under current folder!
-    for (const zipFile of zipFiles) {
-      setImportProgress(true, {
-        title: `ZIPを解析中：${zipFile.name}`,
-        percent: 8,
-        detail: 'フォルダ構造とファイル一覧を読み込んでいます...',
-      });
-
-      const { entries, skippedEncrypted } = await listZipAudioEntries(zipFile);
-
-      if (entries.length === 0) {
-        if (skippedEncrypted > 0) {
-          showToast(`「${zipFile.name}」はパスワード付きZIPのため解凍できませんでした`, 4000);
-        } else {
-          showToast(`「${zipFile.name}」内に対応音声ファイルが見つかりませんでした`, 3600);
-        }
-        continue;
-      }
-
-      const groups = groupZipEntriesByFolder(entries, cleanPlaylistName(zipFile.name));
-      let doneCount = 0;
-
-      for (const group of groups) {
-        const leafFolder = await db.ensureFolderPath(
-          group.folderSegments,
-          state.currentFolderId
-        );
-        const targetKey = leafFolder ? leafFolder.id : state.currentFolderId || db.ROOT_FOLDER_ID;
+        const targetKey = importBaseFolderId || db.ROOT_FOLDER_ID;
         const existing = await db.listTracksByPlaylist(targetKey);
         let nextOrder = db.getNextTrackOrder(existing);
 
-        if (destinationFolderId === state.currentFolderId && leafFolder) {
-          // Navigate into top created folder if flat, or keep current parent if multiple
-          destinationFolderId = groups.length === 1 ? leafFolder.id : state.currentFolderId;
-        }
+        setImportProgress(true, {
+          title: `「${getFolderDisplayPath(targetKey)}」へ保存中...`,
+          percent: 5,
+          detail: `0 / ${audioFiles.length} 曲`,
+        });
 
-        for (const entry of group.entries) {
-          const title = cleanTrackTitle(entry.fileName);
-          doneCount += 1;
+        for (let i = 0; i < audioFiles.length; i += 1) {
+          const file = audioFiles[i];
+          const mimeType = inferAudioMimeType(file.name, file.type);
+          const title = cleanTrackTitle(file.name);
+
           setImportProgress(true, {
-            title: `ZIP展開中：${group.folderSegments.join(' / ')}`,
-            percent: Math.round(((doneCount - 0.4) / entries.length) * 100),
-            detail: `${doneCount} / ${entries.length} 曲：${title}`,
+            percent: Math.round(((i + 0.5) / audioFiles.length) * 100),
+            detail: `${i + 1} / ${audioFiles.length} 曲：${title}`,
           });
 
-          const audioBlob = await extractZipEntryBlob(zipFile, entry);
           const track = await db.addTrackWithBlob({
             playlistId: targetKey,
             title,
-            fileName: entry.fileName,
-            mimeType: entry.mimeType,
-            blob: audioBlob,
+            fileName: file.name,
+            mimeType,
+            blob: file,
             order: nextOrder,
           });
           nextOrder += 1;
@@ -2080,40 +2063,124 @@ async function handleSelectedFiles(fileList) {
           }
         }
       }
-    }
-  } catch (err) {
-    console.error('Import error:', err);
-    showToast(`取り込みエラー：${err?.message || 'ファイルを確認してください'}`, 4000);
-  } finally {
-    setImportProgress(false);
-  }
 
-  if (totalAdded > 0) {
-    if (destinationFolderId !== state.currentFolderId) {
-      await navigateToFolder(destinationFolderId, { slideFrom: null });
-    } else {
-      await refreshLibrary(destinationFolderId);
-    }
+      // 2. ZIP archives -> reproduce nested folder hierarchy right under pinned base folder
+      for (const zipFile of zipFiles) {
+        setImportProgress(true, {
+          title: `ZIPを解析中：${zipFile.name}`,
+          percent: 8,
+          detail: 'フォルダ構造とファイル一覧を読み込んでいます...',
+        });
 
-    if (!player.currentTrack && firstImportedTrack && firstImportedFolderId) {
-      const tracks = await db.listTracksByPlaylist(firstImportedFolderId);
-      if (tracks.length > 0) {
-        await player.loadTrack(
-          getFolderPlaylistObject(firstImportedFolderId),
-          tracks,
-          firstImportedTrack.id,
-          { autoplay: false }
-        );
+        const { entries, skippedEncrypted } = await listZipAudioEntries(zipFile);
+
+        if (entries.length === 0) {
+          if (skippedEncrypted > 0) {
+            showToast(`「${zipFile.name}」はパスワード付きZIPのため解凍できませんでした`, 4000);
+          } else {
+            showToast(`「${zipFile.name}」内に対応音声ファイルが見つかりませんでした`, 3600);
+          }
+          continue;
+        }
+
+        const groups = groupZipEntriesByFolder(entries, cleanPlaylistName(zipFile.name));
+        let doneCount = 0;
+
+        for (const group of groups) {
+          const leafFolder = await db.ensureFolderPath(
+            group.folderSegments,
+            importBaseFolderId
+          );
+          const targetKey = leafFolder ? leafFolder.id : importBaseFolderId || db.ROOT_FOLDER_ID;
+          const existing = await db.listTracksByPlaylist(targetKey);
+          let nextOrder = db.getNextTrackOrder(existing);
+
+          if (destinationFolderId === importBaseFolderId && leafFolder) {
+            // Navigate into top created folder if flat, or keep current parent if multiple
+            destinationFolderId = groups.length === 1 ? leafFolder.id : importBaseFolderId;
+          }
+
+          for (const entry of group.entries) {
+            const title = cleanTrackTitle(entry.fileName);
+            doneCount += 1;
+            setImportProgress(true, {
+              title: `ZIP展開中：${group.folderSegments.join(' / ')}`,
+              percent: Math.round(((doneCount - 0.4) / entries.length) * 100),
+              detail: `${doneCount} / ${entries.length} 曲：${title}`,
+            });
+
+            const audioBlob = await extractZipEntryBlob(zipFile, entry);
+            const track = await db.addTrackWithBlob({
+              playlistId: targetKey,
+              title,
+              fileName: entry.fileName,
+              mimeType: entry.mimeType,
+              blob: audioBlob,
+              order: nextOrder,
+            });
+            nextOrder += 1;
+            totalAdded += 1;
+
+            if (!firstImportedTrack) {
+              firstImportedTrack = track;
+              firstImportedFolderId = targetKey;
+            }
+          }
+        }
       }
+    } catch (err) {
+      console.error('Import error:', err);
+      importError = err;
+    } finally {
+      setImportProgress(false);
     }
 
-    renderPlayerFull();
-    const skipNote = skippedUnsupported > 0 ? `（対応外${skippedUnsupported}件をスキップ）` : '';
-    showToast(`${totalAdded}曲を保存しました${skipNote}`, 3000);
+    if (totalAdded > 0) {
+      try {
+        if (destinationFolderId !== state.currentFolderId) {
+          await navigateToFolder(destinationFolderId, { slideFrom: null });
+        } else {
+          await refreshLibrary(destinationFolderId);
+        }
+
+        if (!player.currentTrack && firstImportedTrack && firstImportedFolderId) {
+          const tracks = await db.listTracksByPlaylist(firstImportedFolderId);
+          if (tracks.length > 0) {
+            await player.loadTrack(
+              getFolderPlaylistObject(firstImportedFolderId),
+              tracks,
+              firstImportedTrack.id,
+              { autoplay: false }
+            );
+          }
+        }
+
+        renderPlayerFull();
+      } catch (refreshErr) {
+        console.error('Post-import refresh failed:', refreshErr);
+        if (!importError) importError = refreshErr;
+      }
+
+      if (importError) {
+        showToast(
+          `${totalAdded}曲を保存しましたが途中でエラーが発生しました：${formatErrorMessage(importError)}`,
+          4800
+        );
+      } else {
+        const skipNote = skippedUnsupported > 0 ? `（対応外${skippedUnsupported}件をスキップ）` : '';
+        showToast(`${totalAdded}曲を保存しました${skipNote}`, 3000);
+      }
+    } else if (importError) {
+      showToast(`取り込みエラー：${formatErrorMessage(importError)}`, 4500);
+    }
+  } finally {
+    state.isImporting = false;
   }
 }
 
 async function importDemoPlaylist() {
+  if (state.isImporting) return;
+  state.isImporting = true;
   els.uninstallDoneBox.hidden = true;
   setImportProgress(true, {
     title: 'テスト音声を生成中...',
@@ -2121,8 +2188,10 @@ async function importDemoPlaylist() {
     detail: 'オフライン用サンプル音声を作成しています',
   });
 
+  const importBaseFolderId = state.currentFolderId;
+
   try {
-    const folder = await db.createPlaylist('テスト英語トレーニング', state.currentFolderId);
+    const folder = await db.createPlaylist('テスト英語トレーニング', importBaseFolderId);
     const demos = buildDemoTracks();
     let firstTrack = null;
 
@@ -2152,8 +2221,12 @@ async function importDemoPlaylist() {
       setActiveTab('player');
     }
     showToast('テスト音声を3曲追加しました（再生して操作を試せます）', 3200);
+  } catch (err) {
+    console.error('Demo import failed:', err);
+    showToast(`テスト音声の作成エラー：${formatErrorMessage(err)}`, 4200);
   } finally {
     setImportProgress(false);
+    state.isImporting = false;
   }
 }
 
@@ -2361,34 +2434,43 @@ function openMovePicker(context) {
   openSheet(els.movePickerSheet);
 }
 
-async function executeMove(targetFolderId) {
+async function executeMove(targetFolderId, { fromLock = false } = {}) {
   const ctx = state.moveContext;
   if (!ctx) return;
+  if (!fromLock && state.isSubmittingModal) return;
 
+  if (!fromLock) state.isSubmittingModal = true;
   closeAllSheets();
   state.moveContext = null;
 
-  const destLabel = targetFolderId ? getFolderDisplayPath(targetFolderId) : 'ライブラリ（トップ）';
+  try {
+    const destLabel = targetFolderId ? getFolderDisplayPath(targetFolderId) : 'ライブラリ（トップ）';
 
-  if (ctx.type === 'folder') {
-    const folder = state.allFolders.find((f) => f.id === ctx.folderId);
-    const updated = await db.moveFolder(ctx.folderId, targetFolderId);
-    if (!updated) {
-      showToast('この場所には移動できません');
+    if (ctx.type === 'folder') {
+      const folder = state.allFolders.find((f) => f.id === ctx.folderId);
+      const updated = await db.moveFolder(ctx.folderId, targetFolderId);
+      if (!updated) {
+        showToast('この場所には移動できません');
+        return;
+      }
+      await refreshLibrary(state.currentFolderId);
+      renderPlayerFull();
+      showToast(`「${folder?.name || 'フォルダ'}」を「${destLabel}」へ移動しました`);
       return;
     }
-    await refreshLibrary(state.currentFolderId);
-    renderPlayerFull();
-    showToast(`「${folder?.name || 'フォルダ'}」を「${destLabel}」へ移動しました`);
-    return;
-  }
 
-  if (ctx.type === 'tracks') {
-    const moved = await db.moveTracks(ctx.trackIds, targetFolderId);
-    exitSelectionMode(false);
-    await refreshLibrary(state.currentFolderId);
-    renderPlayerFull();
-    showToast(`${moved}曲を「${destLabel}」へ移動しました`);
+    if (ctx.type === 'tracks') {
+      const moved = await db.moveTracks(ctx.trackIds, targetFolderId);
+      exitSelectionMode(false);
+      await refreshLibrary(state.currentFolderId);
+      renderPlayerFull();
+      showToast(`${moved}曲を「${destLabel}」へ移動しました`);
+    }
+  } catch (err) {
+    console.error('Move failed:', err);
+    showToast(`移動に失敗しました：${formatErrorMessage(err)}`, 4200);
+  } finally {
+    if (!fromLock) state.isSubmittingModal = false;
   }
 }
 
@@ -2422,8 +2504,13 @@ async function stepPlaybackRate(delta) {
   const current = Math.round((Number(player.settings.playbackRate) || 1.0) * 10) / 10;
   const next = Math.round(clamp(current + delta, 0.5, 2.0) * 10) / 10;
   if (next === current) return;
-  await player.setPlaybackRate(next);
-  triggerAnimation(els.speedVal, 'is-bumped');
+  try {
+    await player.setPlaybackRate(next);
+    triggerAnimation(els.speedVal, 'is-bumped');
+  } catch (err) {
+    console.error('Playback rate update failed:', err);
+    showToast(`再生速度の保存に失敗しました：${formatErrorMessage(err)}`, 4000);
+  }
 }
 
 // ============================================================================
@@ -2442,9 +2529,9 @@ function bindEvents() {
     }
   });
 
-  els.iosBannerClose.addEventListener('click', async () => {
+  els.iosBannerClose.addEventListener('click', () => {
     els.iosBanner.hidden = true;
-    await db.saveSettings({ iosBannerDismissed: true });
+    db.saveSettings({ iosBannerDismissed: true }).catch(() => {});
   });
 
   els.tabBar.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -2464,45 +2551,51 @@ function bindEvents() {
   });
 
   // Player deck folder pill -> jump straight to that folder in Library
-  els.deckPlaylistPill.addEventListener('click', async () => {
-    const plId = player.playlist?.id;
-    if (plId === '__favorites__') {
+  els.deckPlaylistPill.addEventListener('click', () =>
+    runSafeAction('フォルダの表示', async () => {
+      const plId = player.playlist?.id;
+      if (plId === '__favorites__') {
+        setActiveTab('library');
+        setLibraryMode('favorites');
+        return;
+      }
+      let folderId = null;
+      if (plId && plId.startsWith('nested:')) {
+        const raw = plId.slice('nested:'.length);
+        folderId = raw === db.ROOT_FOLDER_ID ? null : raw;
+      } else if (plId && plId !== db.ROOT_FOLDER_ID) {
+        folderId = plId;
+      }
       setActiveTab('library');
-      setLibraryMode('favorites');
-      return;
-    }
-    let folderId = null;
-    if (plId && plId.startsWith('nested:')) {
-      const raw = plId.slice('nested:'.length);
-      folderId = raw === db.ROOT_FOLDER_ID ? null : raw;
-    } else if (plId && plId !== db.ROOT_FOLDER_ID) {
-      folderId = plId;
-    }
-    setActiveTab('library');
-    setLibraryMode('folders');
-    await navigateToFolder(folderId, { slideFrom: null });
-  });
+      setLibraryMode('folders');
+      await navigateToFolder(folderId, { slideFrom: null });
+    })
+  );
 
   // Play all favorites
-  els.btnPlayAllFavorites.addEventListener('click', async () => {
-    if (state.favorites.length === 0) return;
-    await player.loadTrack(
-      { id: '__favorites__', name: 'お気に入り' },
-      state.favorites,
-      state.favorites[0].id,
-      { autoplay: true }
-    );
-    if (!desktopMedia.matches) {
-      setActiveTab('player');
-    }
-  });
+  els.btnPlayAllFavorites.addEventListener('click', () =>
+    runSafeAction('お気に入り再生', async () => {
+      if (state.favorites.length === 0) return;
+      await player.loadTrack(
+        { id: '__favorites__', name: 'お気に入り' },
+        state.favorites,
+        state.favorites[0].id,
+        { autoplay: true }
+      );
+      if (!desktopMedia.matches) {
+        setActiveTab('player');
+      }
+    })
+  );
 
   // Clear playback history
-  els.btnClearHistory.addEventListener('click', async () => {
-    await db.clearPlayHistory();
-    await refreshFavoritesAndHistory();
-    showToast('再生履歴をクリアしました');
-  });
+  els.btnClearHistory.addEventListener('click', () =>
+    runSafeAction('再生履歴のクリア', async () => {
+      await db.clearPlayHistory();
+      await refreshFavoritesAndHistory();
+      showToast('再生履歴をクリアしました');
+    })
+  );
 
   // File pickers & Add Action Sheet
   const triggerAudioPicker = () => {
@@ -2566,19 +2659,21 @@ function bindEvents() {
   });
 
   // Play all tracks recursively under current folder
-  els.btnPlayAllNested.addEventListener('click', async () => {
-    const targetKey = state.currentFolderId || db.ROOT_FOLDER_ID;
-    const tracks = await db.listTracksRecursive(targetKey);
-    if (tracks.length === 0) return;
-    const label = `${getFolderDisplayPath(targetKey)}（配下すべて）`;
-    await player.loadTrack({ id: `nested:${targetKey}`, name: label }, tracks, tracks[0].id, {
-      autoplay: true,
-    });
-    if (!desktopMedia.matches) {
-      setActiveTab('player');
-    }
-    showToast(`配下の ${tracks.length}曲を連続再生します`);
-  });
+  els.btnPlayAllNested.addEventListener('click', () =>
+    runSafeAction('連続再生', async () => {
+      const targetKey = state.currentFolderId || db.ROOT_FOLDER_ID;
+      const tracks = await db.listTracksRecursive(targetKey);
+      if (tracks.length === 0) return;
+      const label = `${getFolderDisplayPath(targetKey)}（配下すべて）`;
+      await player.loadTrack({ id: `nested:${targetKey}`, name: label }, tracks, tracks[0].id, {
+        autoplay: true,
+      });
+      if (!desktopMedia.matches) {
+        setActiveTab('player');
+      }
+      showToast(`配下の ${tracks.length}曲を連続再生します`);
+    })
+  );
 
   // Player top grab handle tap -> smoothly descend to Library
   els.playerDragHandle.addEventListener('click', () => {
@@ -2586,7 +2681,9 @@ function bindEvents() {
   });
 
   // Player transport controls
-  els.btnPlayPause.addEventListener('click', () => player.togglePlayPause());
+  els.btnPlayPause.addEventListener('click', () =>
+    runSafeAction('再生切替', () => player.togglePlayPause())
+  );
   els.btnSkipBack.addEventListener('click', () => {
     triggerAnimation(els.btnSkipBack, 'is-kick-back');
     player.skipBackward();
@@ -2595,23 +2692,31 @@ function bindEvents() {
     triggerAnimation(els.btnSkipFwd, 'is-kick-fwd');
     player.skipForward();
   });
-  els.btnPrevTrack.addEventListener('click', () => player.prevTrack());
-  els.btnNextTrack.addEventListener('click', () => player.nextTrack());
+  els.btnPrevTrack.addEventListener('click', () =>
+    runSafeAction('前の曲へ移動', () => player.prevTrack())
+  );
+  els.btnNextTrack.addEventListener('click', () =>
+    runSafeAction('次の曲へ移動', () => player.nextTrack())
+  );
 
   // Direct Inline 0.1 Speed Stepper
   els.btnSpeedDown.addEventListener('click', () => stepPlaybackRate(-0.1));
   els.btnSpeedUp.addEventListener('click', () => stepPlaybackRate(0.1));
-  els.btnSpeedReset.addEventListener('click', async () => {
-    if (Math.abs((player.settings.playbackRate || 1.0) - 1.0) < 0.01) return;
-    await player.setPlaybackRate(1.0);
-    triggerAnimation(els.speedVal, 'is-bumped');
-    showToast('再生速度を 1.0x に戻しました');
-  });
+  els.btnSpeedReset.addEventListener('click', () =>
+    runSafeAction('再生速度の変更', async () => {
+      if (Math.abs((player.settings.playbackRate || 1.0) - 1.0) < 0.01) return;
+      await player.setPlaybackRate(1.0);
+      triggerAnimation(els.speedVal, 'is-bumped');
+      showToast('再生速度を 1.0x に戻しました');
+    })
+  );
 
   // Mini player
   els.miniInfoBtn.addEventListener('click', () => setActiveTab('player'));
   els.miniSkipBack.addEventListener('click', () => player.skipBackward());
-  els.miniPlayPause.addEventListener('click', () => player.togglePlayPause());
+  els.miniPlayPause.addEventListener('click', () =>
+    runSafeAction('再生切替', () => player.togglePlayPause())
+  );
 
   // Utility strip
   els.btnSleep.addEventListener('click', () => openSheet(els.sleepSheet));
@@ -2636,26 +2741,30 @@ function bindEvents() {
     showToast('A-Bリピートを解除しました');
   });
 
-  els.btnRepeat.addEventListener('click', async () => {
-    const mode = await player.cycleRepeatMode();
-    const names = {
-      sequential: '連続再生（末尾で停止）',
-      all: '全曲リピート',
-      one: '1曲リピート',
-    };
-    showToast(`リピート：${names[mode]}`);
-  });
+  els.btnRepeat.addEventListener('click', () =>
+    runSafeAction('リピート設定', async () => {
+      const mode = await player.cycleRepeatMode();
+      const names = {
+        sequential: '連続再生（末尾で停止）',
+        all: '全曲リピート',
+        one: '1曲リピート',
+      };
+      showToast(`リピート：${names[mode]}`);
+    })
+  );
 
-  els.btnLockMode.addEventListener('click', async () => {
-    const next = player.settings.lockScreenMode === 'skip' ? 'track' : 'skip';
-    await player.setLockScreenMode(next);
-    const skip = player.settings.skipSeconds || 5;
-    showToast(
-      next === 'skip'
-        ? `ロック画面ボタン：${skip}秒戻し / 進み`
-        : 'ロック画面ボタン：前の曲 / 次の曲'
-    );
-  });
+  els.btnLockMode.addEventListener('click', () =>
+    runSafeAction('ロック画面設定', async () => {
+      const next = player.settings.lockScreenMode === 'skip' ? 'track' : 'skip';
+      await player.setLockScreenMode(next);
+      const skip = player.settings.skipSeconds || 5;
+      showToast(
+        next === 'skip'
+          ? `ロック画面ボタン：${skip}秒戻し / 進み`
+          : 'ロック画面ボタン：前の曲 / 次の曲'
+      );
+    })
+  );
 
   // Sleep sheet controls
   els.sleepSheet.querySelectorAll('[data-sleep]').forEach((btn) => {
@@ -2724,19 +2833,28 @@ function bindEvents() {
     });
   });
 
-  els.btnBatchDeleteTracks.addEventListener('click', async () => {
+  els.btnBatchDeleteTracks.addEventListener('click', () => {
+    if (state.isDeleting) return;
     const ids = Array.from(state.selectedTrackIds);
     if (ids.length === 0) return;
     if (!window.confirm(`選択した ${ids.length}曲 を端末から削除しますか？`)) return;
-    const deletingCurrent = player.currentTrack && state.selectedTrackIds.has(player.currentTrack.id);
-    await db.deleteTracks(ids);
-    if (deletingCurrent) {
-      player.stopAndClear();
-    }
-    exitSelectionMode(false);
-    await refreshLibrary(state.currentFolderId);
-    renderPlayerFull();
-    showToast(`${ids.length}曲を削除しました`);
+    state.isDeleting = true;
+    runSafeAction('トラック削除', async () => {
+      try {
+        const deletingCurrent =
+          player.currentTrack && state.selectedTrackIds.has(player.currentTrack.id);
+        await db.deleteTracks(ids);
+        if (deletingCurrent) {
+          player.stopAndClear();
+        }
+        exitSelectionMode(false);
+        await refreshLibrary(state.currentFolderId);
+        renderPlayerFull();
+        showToast(`${ids.length}曲を削除しました`);
+      } finally {
+        state.isDeleting = false;
+      }
+    });
   });
 
   els.menuMovePlaylist.addEventListener('click', () => {
@@ -2747,18 +2865,20 @@ function bindEvents() {
     }
   });
 
-  els.menuMoveAllFolderTracks.addEventListener('click', async () => {
-    const targetId = state.menuTargetFolderId;
-    closeAllSheets();
-    if (!targetId) return;
-    const tracks = await db.listTracksByPlaylist(targetId);
-    if (tracks.length === 0) return;
-    openMovePicker({
-      type: 'tracks',
-      trackIds: tracks.map((t) => t.id),
-      sourceFolderId: targetId,
-    });
-  });
+  els.menuMoveAllFolderTracks.addEventListener('click', () =>
+    runSafeAction('移動先の準備', async () => {
+      const targetId = state.menuTargetFolderId;
+      closeAllSheets();
+      if (!targetId) return;
+      const tracks = await db.listTracksByPlaylist(targetId);
+      if (tracks.length === 0) return;
+      openMovePicker({
+        type: 'tracks',
+        trackIds: tracks.map((t) => t.id),
+        sourceFolderId: targetId,
+      });
+    })
+  );
 
   els.menuRenamePlaylist.addEventListener('click', () => {
     const targetId = state.menuTargetFolderId;
@@ -2768,16 +2888,19 @@ function bindEvents() {
     }
   });
 
-  els.menuSortPlaylist.addEventListener('click', async () => {
-    const targetId = state.menuTargetFolderId;
-    closeAllSheets();
-    if (!targetId) return;
-    await db.sortPlaylistTracksByName(targetId);
-    await refreshLibrary(state.currentFolderId);
-    showToast('ファイル名順（自然順）に並べ替えました');
-  });
+  els.menuSortPlaylist.addEventListener('click', () =>
+    runSafeAction('並べ替え', async () => {
+      const targetId = state.menuTargetFolderId;
+      closeAllSheets();
+      if (!targetId) return;
+      await db.sortPlaylistTracksByName(targetId);
+      await refreshLibrary(state.currentFolderId);
+      showToast('ファイル名順（自然順）に並べ替えました');
+    })
+  );
 
-  els.menuDeletePlaylist.addEventListener('click', async () => {
+  els.menuDeletePlaylist.addEventListener('click', () => {
+    if (state.isDeleting) return;
     const targetId = state.menuTargetFolderId;
     closeAllSheets();
     if (!targetId) return;
@@ -2794,20 +2917,27 @@ function bindEvents() {
       return;
     }
 
-    const parentId = folder.parentId ?? null;
-    const { deletedFolderIds, deletedTrackIds } = await db.deletePlaylistRecursive(targetId);
-    if (player.currentTrack && deletedTrackIds.has(player.currentTrack.id)) {
-      player.stopAndClear();
-    }
+    state.isDeleting = true;
+    runSafeAction('フォルダ削除', async () => {
+      try {
+        const parentId = folder.parentId ?? null;
+        const { deletedFolderIds, deletedTrackIds } = await db.deletePlaylistRecursive(targetId);
+        if (player.currentTrack && deletedTrackIds.has(player.currentTrack.id)) {
+          player.stopAndClear();
+        }
 
-    const nextFolder =
-      state.currentFolderId && deletedFolderIds.has(state.currentFolderId)
-        ? parentId
-        : state.currentFolderId;
+        const nextFolder =
+          state.currentFolderId && deletedFolderIds.has(state.currentFolderId)
+            ? parentId
+            : state.currentFolderId;
 
-    await refreshLibrary(nextFolder);
-    renderPlayerFull();
-    showToast(`「${folder.name}」を削除しました`);
+        await refreshLibrary(nextFolder);
+        renderPlayerFull();
+        showToast(`「${folder.name}」を削除しました`);
+      } finally {
+        state.isDeleting = false;
+      }
+    });
   });
 
   // Track Menu actions
@@ -2830,44 +2960,58 @@ function bindEvents() {
     if (trackId) openFolderModal('rename-track', trackId);
   });
 
-  els.menuDeleteTrack.addEventListener('click', async () => {
+  els.menuDeleteTrack.addEventListener('click', () => {
+    if (state.isDeleting) return;
     const trackId = state.menuTargetTrackId;
     closeAllSheets();
     if (!trackId) return;
     const track = state.allTracks.find((t) => t.id === trackId);
     if (!track) return;
     if (!window.confirm(`「${track.title}」を端末から削除しますか？`)) return;
-    const deletingCurrent = player.currentTrack?.id === track.id;
-    await db.deleteTrack(track.id);
-    if (deletingCurrent) {
-      player.stopAndClear();
-    }
-    await refreshLibrary(state.currentFolderId);
-    renderPlayerFull();
-    showToast('トラックを削除しました');
+    state.isDeleting = true;
+    runSafeAction('トラック削除', async () => {
+      try {
+        const deletingCurrent = player.currentTrack?.id === track.id;
+        await db.deleteTrack(track.id);
+        if (deletingCurrent) {
+          player.stopAndClear();
+        }
+        await refreshLibrary(state.currentFolderId);
+        renderPlayerFull();
+        showToast('トラックを削除しました');
+      } finally {
+        state.isDeleting = false;
+      }
+    });
   });
 
   // Inline "Create new folder & move here" inside Move Picker
   els.moveNewFolderForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (state.isSubmittingModal) return;
     const name = els.moveNewFolderInput.value.trim();
     if (!name || !state.moveContext) return;
+    state.isSubmittingModal = true;
     try {
       els.uninstallDoneBox.hidden = true;
       const newFolder = await db.createPlaylist(name, null);
       state.allFolders = await db.listPlaylists();
-      await executeMove(newFolder.id);
+      await executeMove(newFolder.id, { fromLock: true });
     } catch (err) {
       console.error('Move-to-new-folder failed:', err);
-      showToast(`フォルダ作成エラー：${err?.message || 'もう一度お試しください'}`, 4000);
+      showToast(`フォルダ作成エラー：${formatErrorMessage(err)}`, 4000);
+    } finally {
+      state.isSubmittingModal = false;
     }
   });
 
   els.playlistForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (state.isSubmittingModal) return;
     const name = els.playlistNameInput.value.trim();
     if (!name) return;
 
+    state.isSubmittingModal = true;
     try {
       if (state.modalMode === 'rename' && state.modalTargetFolderId) {
         await db.renamePlaylist(state.modalTargetFolderId, name);
@@ -2897,7 +3041,9 @@ function bindEvents() {
       }
     } catch (err) {
       console.error('Folder/track save failed:', err);
-      showToast(`保存エラー：${err?.message || 'もう一度お試しください'}`, 4000);
+      showToast(`保存エラー：${formatErrorMessage(err)}`, 4000);
+    } finally {
+      state.isSubmittingModal = false;
     }
   });
 
@@ -2920,35 +3066,42 @@ function bindEvents() {
 
   // Settings segmented controls
   document.querySelectorAll('[data-skip]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const secs = Number(btn.dataset.skip);
-      await player.setSkipSeconds(secs);
-      showToast(`スキップ秒数を ${secs}秒 に変更しました`);
-    });
+    btn.addEventListener('click', () =>
+      runSafeAction('スキップ秒数の保存', async () => {
+        const secs = Number(btn.dataset.skip);
+        await player.setSkipSeconds(secs);
+        showToast(`スキップ秒数を ${secs}秒 に変更しました`);
+      })
+    );
   });
 
   document.querySelectorAll('[data-lockmode]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const mode = btn.dataset.lockmode;
-      await player.setLockScreenMode(mode);
-      showToast(
-        mode === 'skip'
-          ? 'ロック画面を「秒スキップ」に設定しました'
-          : 'ロック画面を「曲送り / 戻し」に設定しました'
-      );
-    });
+    btn.addEventListener('click', () =>
+      runSafeAction('ロック画面設定の保存', async () => {
+        const mode = btn.dataset.lockmode;
+        await player.setLockScreenMode(mode);
+        showToast(
+          mode === 'skip'
+            ? 'ロック画面を「秒スキップ」に設定しました'
+            : 'ロック画面を「曲送り / 戻し」に設定しました'
+        );
+      })
+    );
   });
 
   document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const theme = btn.dataset.themeOpt;
-      await db.saveSettings({ theme });
-      applyTheme(theme);
-    });
+    btn.addEventListener('click', () =>
+      runSafeAction('テーマ設定の保存', async () => {
+        const theme = btn.dataset.themeOpt;
+        await db.saveSettings({ theme });
+        applyTheme(theme);
+      })
+    );
   });
 
   // STEP 1 Uninstall cleanup: delete all IndexedDB data + Cache Storage + unregister SW
   els.btnClearAllData.addEventListener('click', async () => {
+    if (state.isDeleting) return;
     if (
       !window.confirm(
         '端末内に保存されたすべてのフォルダ・音声データ・オフラインキャッシュを削除します。よろしいですか？'
@@ -2956,6 +3109,7 @@ function bindEvents() {
     ) {
       return;
     }
+    state.isDeleting = true;
     try {
       activeSwRegistration = null;
       player.stopAndClear();
@@ -2995,7 +3149,9 @@ function bindEvents() {
       showToast('データとキャッシュをすべて削除しました', 3600);
     } catch (err) {
       console.error('Uninstall cleanup failed:', err);
-      showToast(`削除エラー：${err?.message || 'もう一度お試しください'}`, 4000);
+      showToast(`削除エラー：${formatErrorMessage(err)}`, 4000);
+    } finally {
+      state.isDeleting = false;
     }
   });
 
@@ -3034,7 +3190,7 @@ function bindEvents() {
     updateMiniPlayerVisibility();
   });
   player.addEventListener('historychange', () => {
-    refreshFavoritesAndHistory();
+    refreshFavoritesAndHistory().catch(() => {});
   });
   player.addEventListener('time', (e) => {
     renderTimeAndScrubber(e.detail);
@@ -3085,17 +3241,17 @@ function bindEvents() {
 
     if (e.code === 'Space') {
       e.preventDefault();
-      player.togglePlayPause();
+      runSafeAction('再生切替', () => player.togglePlayPause());
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      if (e.shiftKey) player.prevTrack();
+      if (e.shiftKey) runSafeAction('前の曲へ移動', () => player.prevTrack());
       else {
         triggerAnimation(els.btnSkipBack, 'is-kick-back');
         player.skipBackward();
       }
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      if (e.shiftKey) player.nextTrack();
+      if (e.shiftKey) runSafeAction('次の曲へ移動', () => player.nextTrack());
       else {
         triggerAnimation(els.btnSkipFwd, 'is-kick-fwd');
         player.skipForward();
