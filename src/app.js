@@ -544,10 +544,12 @@ async function refreshLibrary(targetFolderId = state.currentFolderId) {
 
   state.directTracks = await db.listTracksByPlaylist(currentKey);
 
-  // Sync active player queue if it's currently playing this exact folder
-  if (player.playlist?.id === currentKey) {
-    player.syncPlaylistTracks(getFolderPlaylistObject(currentKey), state.directTracks);
-  }
+  // Sync active player queue (folder, nested:<id>, or __favorites__) against latest DB state
+  player.syncFromLibrary({
+    allFolders: state.allFolders,
+    allTracks: state.allTracks,
+    favorites: state.favorites,
+  });
 
   renderBreadcrumbs();
   renderFolderHeader();
@@ -2376,10 +2378,6 @@ async function executeMove(targetFolderId) {
       return;
     }
     await refreshLibrary(state.currentFolderId);
-    if (player.playlist?.id && player.playlist.id !== '__favorites__') {
-      const baseId = player.playlist.id.replace(/^nested:/, '');
-      player.playlist = getFolderPlaylistObject(baseId);
-    }
     renderPlayerFull();
     showToast(`「${folder?.name || 'フォルダ'}」を「${destLabel}」へ移動しました`);
     return;
@@ -2389,15 +2387,6 @@ async function executeMove(targetFolderId) {
     const moved = await db.moveTracks(ctx.trackIds, targetFolderId);
     exitSelectionMode(false);
     await refreshLibrary(state.currentFolderId);
-
-    // Keep player's folder label synced if currently playing track was moved
-    if (player.currentTrack && ctx.trackIds.includes(player.currentTrack.id)) {
-      const destKey = targetFolderId || db.ROOT_FOLDER_ID;
-      const destTracks = await db.listTracksByPlaylist(destKey);
-      player.playlist = getFolderPlaylistObject(destKey);
-      player.tracks = destTracks;
-      player.currentIndex = destTracks.findIndex((t) => t.id === player.currentTrack.id);
-    }
     renderPlayerFull();
     showToast(`${moved}曲を「${destLabel}」へ移動しました`);
   }
@@ -2996,7 +2985,17 @@ function bindEvents() {
     renderHistoryList();
   });
   player.addEventListener('state', (e) => {
-    renderPlayState(e.detail);
+    const snap = e.detail;
+    if (!snap?.currentTrack) {
+      renderPlayerFull();
+    } else {
+      els.deckPlaylistPill.textContent = snap.playlist?.name || 'ライブラリ';
+      els.deckTrackPos.textContent = `${snap.currentIndex + 1} / ${snap.tracks.length}`;
+      els.nowTitle.textContent = snap.currentTrack.title;
+      els.miniTitle.textContent = snap.currentTrack.title;
+      renderFavoriteButton(snap);
+      renderPlayState(snap);
+    }
     renderFolderAndTrackLists();
     renderFavoritesList();
     renderHistoryList();
