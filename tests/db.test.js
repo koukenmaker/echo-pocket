@@ -444,5 +444,51 @@ test('Issue #11: concurrent saveSettings, recordPlayHistory, and ensureFolderPat
   assert.equal(leaf2.parentId, toeicFolders[0].id);
 });
 
+test('Issue #36: deleting old parent after moving child subfolder preserves surviving track lastPlayback and deleteDatabase waits past onblocked', async () => {
+  await resetDbForTest();
+  const parent = await db.createPlaylist('Parent');
+  const child = await db.createPlaylist('Child', parent.id);
+  const track = await db.addTrackWithBlob({
+    playlistId: child.id,
+    title: 'Lesson 1',
+    fileName: '01.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['abc'], { type: 'audio/mpeg' }),
+    order: 0,
+  });
+
+  // Simulate playing nested:Parent on track inside Child, then moving Child to root and deleting Parent
+  await db.saveLastPlayback({ playlistId: `nested:${parent.id}`, trackId: track.id, position: 18 });
+  await db.moveFolder(child.id, null);
+  await db.deletePlaylistRecursive(parent.id);
+
+  const last = await db.getLastPlayback();
+  assert.equal(last?.trackId, track.id, 'Surviving track lastPlayback must NOT be wiped when old parent is deleted');
+  assert.equal(last?.playlistId, child.id, 'lastPlayback.playlistId must be repaired to surviving folder ID');
+  assert.equal(last?.position, 18);
+
+  // Verify clearAllDataAndCaches waits for onsuccess even when onblocked fires first
+  let deleteCompleted = false;
+  fakeIdb.hooks.onDeleteDatabase = ({ name, req }) => {
+    req.onblocked?.({ target: req });
+    setTimeout(() => {
+      fakeIdb._dbs.delete(name);
+      fakeIdb.deletedDatabases.push(name);
+      deleteCompleted = true;
+      req.onsuccess?.({ target: req });
+    }, 30);
+    return 'handled';
+  };
+  globalThis.caches = { keys: async () => [], delete: async () => true };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: { serviceWorker: { controller: null, getRegistrations: async () => [] } },
+  });
+
+  await db.clearAllDataAndCaches();
+  assert.equal(deleteCompleted, true, 'clearAllDataAndCaches must wait for onsuccess after onblocked');
+});
+
 
 

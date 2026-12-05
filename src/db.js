@@ -569,7 +569,12 @@ export async function moveTracks(trackIds, targetFolderId) {
   });
 }
 
-function purgeMetaReferences(metaStore, deletedTrackIds, deletedFolderIds = null) {
+function purgeMetaReferences(
+  metaStore,
+  deletedTrackIds,
+  deletedFolderIds = null,
+  survivingTracksById = null
+) {
   if (deletedTrackIds.size > 0) {
     const histReq = metaStore.get('playHistory');
     histReq.onsuccess = () => {
@@ -593,8 +598,24 @@ function purgeMetaReferences(metaStore, deletedTrackIds, deletedFolderIds = null
       const basePlId = String(last.playlistId).replace(/^nested:/, '');
       folderDeleted = deletedFolderIds.has(basePlId);
     }
-    if (trackDeleted || folderDeleted) {
+    if (trackDeleted) {
       metaStore.delete('lastPlayback');
+      return;
+    }
+    if (folderDeleted) {
+      const surviving = last.trackId && survivingTracksById?.get(last.trackId);
+      if (surviving) {
+        metaStore.put({
+          key: 'lastPlayback',
+          value: {
+            ...last,
+            playlistId: surviving.playlistId || ROOT_FOLDER_ID,
+            updatedAt: Date.now(),
+          },
+        });
+      } else {
+        metaStore.delete('lastPlayback');
+      }
     }
   };
 }
@@ -661,6 +682,12 @@ export async function deletePlaylistRecursive(playlistId) {
       const folderIds = new Set(collectDescendantFolderIds(allFolders, playlistId));
       const tracksToDelete = allTracks.filter((t) => folderIds.has(t.playlistId));
       const deletedTrackIds = new Set(tracksToDelete.map((t) => t.id));
+      const survivingTracksById = new Map();
+      for (const track of allTracks) {
+        if (!deletedTrackIds.has(track.id)) {
+          survivingTracksById.set(track.id, track);
+        }
+      }
 
       for (const fid of folderIds) {
         plStore.delete(fid);
@@ -669,7 +696,7 @@ export async function deletePlaylistRecursive(playlistId) {
         trackStore.delete(track.id);
         blobStore.delete(track.id);
       }
-      purgeMetaReferences(metaStore, deletedTrackIds, folderIds);
+      purgeMetaReferences(metaStore, deletedTrackIds, folderIds, survivingTracksById);
 
       setResult({
         deletedFolderIds: folderIds,
@@ -1013,7 +1040,8 @@ function deleteDatabaseBestEffort() {
       const req = indexedDB.deleteDatabase(DB_NAME);
       req.onsuccess = done;
       req.onerror = done;
-      req.onblocked = done;
+      // Do not resolve immediately on onblocked: allow other connections to close via onversionchange
+      // and finish via onsuccess (or fall back to the 1500ms timeout).
     } catch {
       done();
     }

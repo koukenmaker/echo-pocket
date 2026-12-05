@@ -278,6 +278,14 @@ export class AudioPlayerController extends EventTarget {
     this._emit('settings', { settings: this.settings });
   }
 
+  async flushPendingSettings() {
+    try {
+      await this._settingsSaveChain;
+    } catch {
+      // ignore
+    }
+  }
+
   _applyPlaybackRateToElement() {
     const rate = clamp(Number(this.settings.playbackRate) || 1.0, 0.5, 2.0);
     this.audio.defaultPlaybackRate = rate;

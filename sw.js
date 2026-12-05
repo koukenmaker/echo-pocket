@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v10';
+const APP_CACHE = 'echo-pocket-shell-v11';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
@@ -15,14 +15,14 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './styles/main.css?v=10',
+  './styles/main.css?v=11',
   './src/utils.js',
   './src/range.js',
   './src/zip.js',
   './src/db.js',
   './src/demo-audio.js',
   './src/player.js',
-  './src/app.js?v=10',
+  './src/app.js?v=11',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -251,10 +251,14 @@ self.addEventListener('message', (event) => {
     swUninstalling = true;
     const pending = swDbPromise;
     swDbPromise = null;
-    if (pending) {
-      pending.then((db) => db.close()).catch(() => {});
+    const closeTask = (
+      pending ? pending.then((db) => db.close()).catch(() => {}) : Promise.resolve()
+    ).finally(() => {
+      event.ports?.[0]?.postMessage({ ok: true });
+    });
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(closeTask);
     }
-    event.ports?.[0]?.postMessage({ ok: true });
   }
 });
 
@@ -269,6 +273,9 @@ function sanitizeAudioMimeType(raw) {
 }
 
 async function handleOfflineAudioRequest(request, trackId) {
+  if (swUninstalling) {
+    return new Response('Service unavailable', { status: 503 });
+  }
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
       status: 405,

@@ -3199,8 +3199,11 @@ function bindEvents() {
     }
     state.isDeleting = true;
     try {
+      const freshSettings = { ...db.DEFAULT_SETTINGS };
       activeSwRegistration = null;
       player.stopAndClear();
+      player.applySettings(freshSettings);
+      await player.flushPendingSettings();
       await db.clearAllDataAndCaches();
 
       // Reset in-memory UI state directly without immediately reopening IndexedDB
@@ -3217,8 +3220,6 @@ function bindEvents() {
       exitSelectionMode(false);
       exitReorderMode(false);
 
-      const freshSettings = { ...db.DEFAULT_SETTINGS };
-      player.applySettings(freshSettings);
       applyTheme(freshSettings.theme);
 
       els.favCountBadge.hidden = true;
