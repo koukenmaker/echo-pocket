@@ -240,3 +240,86 @@ test('Issue #13: popstate closes open sheet instead of navigating folder, and di
   );
 });
 
+test('Issue #14: search-filtered select-all and batch delete only affect visible tracks and never delete hidden tracks', async () => {
+  const app = await mountAppForTest({ confirmResult: true });
+
+  // Create 3 tracks directly in root folder
+  const t1 = await app.db.addTrackWithBlob({
+    playlistId: app.db.ROOT_FOLDER_ID,
+    title: 'Unit 1 - Listening',
+    fileName: 'u1_a.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob([new Uint8Array(32)], { type: 'audio/mpeg' }),
+    order: 0,
+  });
+  const t2 = await app.db.addTrackWithBlob({
+    playlistId: app.db.ROOT_FOLDER_ID,
+    title: 'Unit 1 - Shadowing',
+    fileName: 'u1_b.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob([new Uint8Array(32)], { type: 'audio/mpeg' }),
+    order: 1,
+  });
+  const t3 = await app.db.addTrackWithBlob({
+    playlistId: app.db.ROOT_FOLDER_ID,
+    title: 'Unit 2 - Review',
+    fileName: 'u2_a.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob([new Uint8Array(32)], { type: 'audio/mpeg' }),
+    order: 2,
+  });
+
+  // Trigger library refresh by opening root via settings/library flow or creating/navigating
+  app.els('deckPlaylistPill').click();
+  await app.flush(40);
+
+  // Enter selection mode
+  app.els('menuToggleSelect').click();
+
+  // Filter to "Unit 1"
+  app.els('trackSearchInput').value = 'Unit 1';
+  app.els('trackSearchInput').dispatchEvent({ type: 'input' });
+
+  // Click "Select All" -> must only select the 2 visible Unit 1 tracks
+  app.els('btnSelectAllTracks').click();
+  assert.equal(
+    app.els('selectionCountLabel').textContent,
+    '2曲を選択',
+    `Select All under search filter must select only 2 visible tracks, got "${app.els('selectionCountLabel').textContent}"`
+  );
+
+  // Batch delete -> Unit 2 must survive!
+  app.els('btnBatchDeleteTracks').click();
+  await app.flush(50);
+
+  const remaining = await app.db.listAllTracks();
+  assert.deepEqual(
+    remaining.map((t) => t.id),
+    [t3.id],
+    'Hidden track "Unit 2 - Review" MUST NOT be deleted when deleting search-filtered selection'
+  );
+  assert.ok(t1.id && t2.id);
+
+  // Clear search filter before testing pruning on the remaining track
+  app.els('trackSearchInput').value = '';
+  app.els('trackSearchInput').dispatchEvent({ type: 'input' });
+
+  // Also test pruning: select remaining track, then type non-matching filter -> selection must drop to 0
+  app.els('menuToggleSelect').click();
+  app.els('btnSelectAllTracks').click();
+  assert.equal(app.els('selectionCountLabel').textContent, '1曲を選択');
+
+  app.els('trackSearchInput').value = 'NoMatchXYZ';
+  app.els('trackSearchInput').dispatchEvent({ type: 'input' });
+  assert.equal(
+    app.els('selectionCountLabel').textContent,
+    '0曲を選択',
+    'Narrowing search filter must prune hidden tracks from selection'
+  );
+  app.els('btnBatchDeleteTracks').click();
+  await app.flush(40);
+  const stillThere = await app.db.listAllTracks();
+  assert.equal(stillThere.length, 1, 'Hidden previously-selected track must not be deleted');
+});
+
+
