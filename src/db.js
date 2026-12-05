@@ -302,10 +302,10 @@ export async function ensureFolderPath(segments, baseParentId = null) {
   let allFolders = await listPlaylists();
 
   for (const rawSeg of segments) {
-    const seg = String(rawSeg || '').trim();
+    const seg = String(rawSeg || '').trim().normalize('NFC');
     if (!seg) continue;
     let match = allFolders.find(
-      (f) => (f.parentId ?? null) === parentId && f.name === seg
+      (f) => (f.parentId ?? null) === parentId && String(f.name || '').normalize('NFC') === seg
     );
     if (!match) {
       match = await createPlaylist(seg, parentId);
