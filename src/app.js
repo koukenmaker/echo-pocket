@@ -298,8 +298,15 @@ const ALL_SHEETS = () => [
   els.cloudGuideSheet,
 ];
 
+const sheetCloseTimers = new WeakMap();
+
 function openSheet(sheetEl) {
   if (!sheetEl) return;
+  const pending = sheetCloseTimers.get(sheetEl);
+  if (pending) {
+    clearTimeout(pending);
+    sheetCloseTimers.delete(sheetEl);
+  }
   sheetEl.classList.remove('is-closing');
   sheetEl.hidden = false;
 }
@@ -307,19 +314,30 @@ function openSheet(sheetEl) {
 function closeAllSheets({ animate = false } = {}) {
   ALL_SHEETS().forEach((s) => {
     if (!s || s.hidden) return;
+    const pending = sheetCloseTimers.get(s);
     if (!animate) {
+      if (pending) {
+        clearTimeout(pending);
+        sheetCloseTimers.delete(s);
+      }
       s.classList.remove('is-closing');
       s.hidden = true;
       return;
     }
     if (s.classList.contains('is-closing')) return;
+    if (pending) {
+      clearTimeout(pending);
+      sheetCloseTimers.delete(s);
+    }
     s.classList.add('is-closing');
-    setTimeout(() => {
+    const tid = setTimeout(() => {
+      sheetCloseTimers.delete(s);
       if (s.classList.contains('is-closing')) {
         s.classList.remove('is-closing');
         s.hidden = true;
       }
     }, 175);
+    sheetCloseTimers.set(s, tid);
   });
 }
 
@@ -328,6 +346,7 @@ function closeAllSheets({ animate = false } = {}) {
 // ============================================================================
 
 let isDismissingPlayer = false;
+let dismissPlayerTimer = null;
 
 function clearPlayerDragStyles() {
   els.viewPlayer.classList.remove('is-dragging-down', 'is-dismissing');
@@ -339,6 +358,10 @@ function clearPlayerDragStyles() {
 function setActiveTab(tab, { animate = true } = {}) {
   if (desktopMedia.matches && tab === 'player') {
     tab = 'library';
+  }
+  if (dismissPlayerTimer) {
+    clearTimeout(dismissPlayerTimer);
+    dismissPlayerTimer = null;
   }
   const prevTab = state.activeTab;
   const changed = prevTab !== tab;
@@ -388,7 +411,9 @@ function dismissPlayerToLibrary() {
   els.viewPlayer.classList.remove('is-dragging-down', 'is-rising');
   els.viewPlayer.classList.add('is-dismissing');
 
-  setTimeout(() => {
+  if (dismissPlayerTimer) clearTimeout(dismissPlayerTimer);
+  dismissPlayerTimer = setTimeout(() => {
+    dismissPlayerTimer = null;
     isDismissingPlayer = false;
     setActiveTab('library', { animate: true });
   }, 190);
@@ -720,7 +745,9 @@ function bindLibrarySwipes() {
       }
       const target = e.target;
       if (
-        target?.closest?.('input, textarea, select, .tab-bar, .mini-player, .app-header, .library-mode-bar')
+        target?.closest?.(
+          '#viewPlayer, #viewSettings, input, textarea, select, .tab-bar, .mini-player, .app-header, .library-mode-bar'
+        )
       ) {
         tracking = false;
         return;
@@ -738,9 +765,13 @@ function bindLibrarySwipes() {
       activePane = getActiveLibraryPane();
 
       // Cancel iOS Safari/PWA's UIScreenEdgePanGestureRecognizer in the 0..18px dead left
-      // margin so system history-back never overlaps our smooth in-app folder swipe-back!
+      // margin only when right-swipe back/switch is active so root-folder left taps/scroll work!
+      const canRightSwipe =
+        (state.libraryMode === 'folders' && Boolean(state.currentFolderId)) ||
+        LIBRARY_MODES.indexOf(state.libraryMode) > 0;
       if (
         !desktopMedia.matches &&
+        canRightSwipe &&
         startX <= IOS_BEZEL_GUARD_PX &&
         !target?.closest?.('.crumb-btn')
       ) {
@@ -915,7 +946,9 @@ function bindPlayerSwipeDown() {
         isDismissingPlayer ||
         state.isScrubbing ||
         isAnyModalOpen() ||
-        e.touches.length !== 1
+        e.touches.length !== 1 ||
+        (window.scrollY || document.documentElement?.scrollTop || 0) > 0 ||
+        (els.viewPlayer.scrollTop || 0) > 0
       ) {
         tracking = false;
         return;
@@ -971,6 +1004,10 @@ function bindPlayerSwipeDown() {
         els.viewPlayer.style.transition = 'none';
         els.viewPlayer.style.transform = `translateY(${shiftY}px) scale(${scale})`;
         els.viewPlayer.style.opacity = String(opacity);
+      } else {
+        els.viewPlayer.classList.remove('is-dragging-down');
+        els.viewPlayer.style.transform = '';
+        els.viewPlayer.style.opacity = '';
       }
     },
     { passive: false }
@@ -1930,10 +1967,15 @@ function bindScrubber() {
 
   els.scrubberWrap.addEventListener('pointerdown', (e) => {
     if (!player.currentTrack) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     state.isScrubbing = true;
     els.scrubberWrap.classList.add('is-dragging');
-    els.scrubberWrap.setPointerCapture(e.pointerId);
+    try {
+      els.scrubberWrap.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore unsupported pointer capture
+    }
     state.scrubPreviewTime = getTimeFromClientX(e.clientX);
     renderTimeAndScrubber(player.getSnapshot());
   });
@@ -1960,11 +2002,14 @@ function bindScrubber() {
   els.scrubberWrap.addEventListener('pointercancel', finishScrub);
 
   els.scrubberWrap.addEventListener('keydown', (e) => {
+    if (!player.currentTrack || e.shiftKey) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
+      e.stopPropagation();
       player.skipBackward();
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
+      e.stopPropagation();
       player.skipForward();
     }
   });
@@ -3273,16 +3318,14 @@ function bindEvents() {
       } catch {
         // ignore
       }
-      if (Date.now() - lastFolderBackAt < 500) {
-        return;
-      }
-      if (
-        state.activeTab === 'library' &&
-        state.libraryMode === 'folders' &&
-        state.currentFolderId
-      ) {
-        goToParentFolder();
-      }
+    }
+
+    if (state.isImporting || !els.importProgressModal.hidden) {
+      return;
+    }
+
+    if (isAnyModalOpen()) {
+      closeAllSheets({ animate: true });
       return;
     }
 
