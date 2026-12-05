@@ -1249,6 +1249,12 @@ input:focus-visible {
   font-size: 13.5px;
 }
 
+.search-input::-webkit-search-cancel-button,
+.search-input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .search-clear {
   position: absolute;
   right: 5px;
@@ -2013,6 +2019,7 @@ input:focus-visible {
   right: 14px;
   bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 8px);
   height: var(--miniplayer-h);
+  background: var(--bg-elevated);
   background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -2099,6 +2106,7 @@ input:focus-visible {
   bottom: 0;
   height: calc(var(--tabbar-h) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
+  background: var(--bg-elevated);
   background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -2688,6 +2696,7 @@ input:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .studio-dial.is-playing .dial-bar,
   .player-panel.is-rising,
   .library-panel.is-revealing,
   .view-panel.is-fading,
