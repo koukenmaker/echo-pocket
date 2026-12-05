@@ -85,6 +85,13 @@ export function createDevServer(rootDir = ROOT) {
         return;
       }
 
+      const realRelSegments = path.relative(rootReal, realFile).split(path.sep);
+      if (realRelSegments.some((seg) => seg.startsWith('.'))) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+
       const stat = await fs.stat(realFile);
       if (!stat.isFile()) {
         res.writeHead(404);

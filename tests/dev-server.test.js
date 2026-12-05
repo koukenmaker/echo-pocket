@@ -83,3 +83,26 @@ test('Issue #10: dev-server blocks sibling prefix bypass, symlink escape, dotfil
     await fs.rm(baseDir, { recursive: true, force: true });
   }
 });
+
+test('Issue #37: dev-server blocks in-repo symlinks pointing to dotfiles like .git/config', async () => {
+  const mod = await import('../scripts/dev-server.mjs');
+  const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ep-devsrv-dot-'));
+  const rootDir = path.join(baseDir, 'app');
+  await fs.mkdir(rootDir);
+  await fs.mkdir(path.join(rootDir, '.git'));
+  await fs.writeFile(path.join(rootDir, '.git', 'config'), 'secret-git-config');
+  await fs.symlink(path.join(rootDir, '.git', 'config'), path.join(rootDir, 'innocent.txt'));
+
+  const server = mod.createDevServer(rootDir);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  try {
+    const resp = await rawRequest(port, '/innocent.txt');
+    assert.equal(resp.status, 403, 'Symlink targeting .git/config must return 403');
+    assert.equal(resp.body.includes('secret-git-config'), false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(baseDir, { recursive: true, force: true });
+  }
+});

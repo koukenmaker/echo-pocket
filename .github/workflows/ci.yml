@@ -18,7 +18,7 @@ jobs:
 
       - name: Syntax check JavaScript files
         run: |
-          for f in sw.js scripts/dev-server.mjs src/*.js tests/*.js; do
+          for f in sw.js scripts/dev-server.mjs src/*.js tests/*.js tests/helpers/*.js; do
             node --check "$f"
           done
 
