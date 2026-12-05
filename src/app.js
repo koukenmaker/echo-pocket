@@ -565,27 +565,34 @@ function getParentFolderLabel() {
   return parent?.name || 'ライブラリ';
 }
 
-function seedFolderHistoryChain(folderId) {
+let lastFolderBackAt = 0;
+
+/**
+ * Arm a persistent history sentinel ({ epGuard: true }) directly behind our active SPA
+ * slot ({ epApp: true }) so iOS Safari/PWA's native left-bezel back gesture can NEVER
+ * pop past our app, reload the page, or bounce back to the Player tab.
+ */
+function armHistoryGuard(folderId) {
   const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
-  const crumbs = normalized ? db.buildFolderBreadcrumbs(state.allFolders, normalized) : [];
-  const chain = [null, ...crumbs.map((f) => f.id)];
   try {
-    window.history.replaceState({ epFolder: null, epStack: [null] }, '');
-    for (let i = 1; i < chain.length; i += 1) {
-      window.history.pushState(
-        { epFolder: chain[i], epStack: chain.slice(0, i + 1) },
-        ''
-      );
-    }
+    window.history.replaceState({ epGuard: true }, '');
+    window.history.pushState({ epApp: true, epFolder: normalized }, '');
   } catch {
     // ignore restricted history environments
   }
-  state.navHistoryStack = chain;
 }
 
-async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = null } = {}) {
+function syncHistoryFolder(folderId) {
   const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
-  const prevFolderId = state.currentFolderId;
+  try {
+    window.history.replaceState({ epApp: true, epFolder: normalized }, '');
+  } catch {
+    // ignore
+  }
+}
+
+async function navigateToFolder(folderId, { slideFrom = null } = {}) {
+  const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
 
   state.searchQuery = '';
   state.searchOpen = false;
@@ -595,24 +602,7 @@ async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = nu
   exitSelectionMode(false);
 
   await refreshLibrary(normalized);
-
-  if (historyMode === 'push' && normalized !== prevFolderId) {
-    const nextStack = [...state.navHistoryStack, normalized];
-    try {
-      window.history.pushState({ epFolder: normalized, epStack: nextStack }, '');
-      state.navHistoryStack = nextStack;
-    } catch {
-      // ignore restricted history environments
-    }
-  } else if (historyMode === 'replace') {
-    const nextStack = [normalized];
-    try {
-      window.history.replaceState({ epFolder: normalized, epStack: nextStack }, '');
-      state.navHistoryStack = nextStack;
-    } catch {
-      // ignore
-    }
-  }
+  syncHistoryFolder(normalized);
 
   if (slideFrom) {
     animatePaneEnter(els.foldersModePane, slideFrom);
@@ -623,15 +613,10 @@ function goToParentFolder() {
   if (!state.currentFolderId) return;
   const cur = state.allFolders.find((f) => f.id === state.currentFolderId);
   const parentId = cur?.parentId ?? null;
-
-  if (
-    state.navHistoryStack.length >= 2 &&
-    state.navHistoryStack[state.navHistoryStack.length - 2] === parentId
-  ) {
-    window.history.back();
-    return;
-  }
-  navigateToFolder(parentId, { historyMode: 'replace', slideFrom: 'left' });
+  lastFolderBackAt = Date.now();
+  // Pure in-app navigation (never calls window.history.back(), preventing double-back
+  // collisions with iOS WebKit's native left-bezel gesture!)
+  navigateToFolder(parentId, { slideFrom: 'left' });
 }
 
 function isAnyModalOpen() {
@@ -649,12 +634,13 @@ function isAnyModalOpen() {
 
 /**
  * Bind iOS-native touch gestures in the Library view:
- * 1. Left-edge right swipe (startX <= 44px, attached to document so x=0..16px outside
- *    views-container padding is captured too!) while inside a subfolder -> go up to parent folder
+ * 1. Left-edge right swipe (startX <= 44px, with touchstart preventDefault inside the 0..18px
+ *    left screen margin so iOS WebKit's system back gesture never collides with in-app back!)
  * 2. Normal horizontal swipe (left / right) -> switch smoothly between Folders ⇄ Favorites ⇄ History
  * 3. Suppress ghost clicks after any horizontal drag so swiping over a track row never opens Player tab
  */
 function bindLibrarySwipes() {
+  const IOS_BEZEL_GUARD_PX = 18;
   const LEFT_EDGE_PX = 44;
   let tracking = false;
   let startX = 0;
@@ -728,8 +714,18 @@ function bindLibrarySwipes() {
       isLeftEdge = startX <= LEFT_EDGE_PX;
       lock = null;
       activePane = getActiveLibraryPane();
+
+      // Cancel iOS Safari/PWA's UIScreenEdgePanGestureRecognizer in the 0..18px dead left
+      // margin so system history-back never overlaps our smooth in-app folder swipe-back!
+      if (
+        !desktopMedia.matches &&
+        startX <= IOS_BEZEL_GUARD_PX &&
+        !target?.closest?.('.crumb-btn')
+      ) {
+        e.preventDefault();
+      }
     },
-    { passive: true }
+    { passive: false }
   );
 
   document.addEventListener(
@@ -3073,24 +3069,39 @@ function bindEvents() {
     }
   });
 
-  // Browser / iOS left-bezel edge swipe back -> step up folder hierarchy and stay in Library
+  // Persistent history guard: catches any iOS left-bezel back gesture that slips past
+  // touchstart, re-arms the guard so the app never reloads/jumps to Player, debounces
+  // against our custom swipe (500ms) so double-back is impossible, and steps up 1 folder.
   window.addEventListener('popstate', (e) => {
-    const targetFolderId =
-      e.state && Object.prototype.hasOwnProperty.call(e.state, 'epFolder')
-        ? e.state.epFolder
-        : null;
-    if (e.state && Array.isArray(e.state.epStack)) {
-      state.navHistoryStack = [...e.state.epStack];
-    } else if (state.navHistoryStack.length > 1) {
-      state.navHistoryStack.pop();
+    if (e.state?.epGuard) {
+      try {
+        window.history.pushState({ epApp: true, epFolder: state.currentFolderId }, '');
+      } catch {
+        // ignore
+      }
+      if (Date.now() - lastFolderBackAt < 500) {
+        return;
+      }
+      if (
+        state.activeTab === 'library' &&
+        state.libraryMode === 'folders' &&
+        state.currentFolderId
+      ) {
+        goToParentFolder();
+      }
+      return;
     }
-    if (state.activeTab !== 'library') {
-      setActiveTab('library');
+
+    if (Date.now() - lastFolderBackAt < 500) {
+      return;
     }
-    if (state.libraryMode !== 'folders') {
-      setLibraryMode('folders', 'left');
+    if (
+      state.activeTab === 'library' &&
+      state.libraryMode === 'folders' &&
+      state.currentFolderId
+    ) {
+      goToParentFolder();
     }
-    navigateToFolder(targetFolderId, { historyMode: 'none', slideFrom: 'left' });
   });
 
   bindScrubber();
@@ -3142,7 +3153,7 @@ async function init() {
       : null;
 
   await refreshLibrary(initialFolderId);
-  seedFolderHistoryChain(state.currentFolderId);
+  armHistoryGuard(state.currentFolderId);
 
   if (last?.trackId) {
     const savedTrack = await db.getTrack(last.trackId);
