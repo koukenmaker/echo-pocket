@@ -114,6 +114,11 @@ export class AudioPlayerController extends EventTarget {
       this._startABWatcher();
       this._updateMediaSessionPlaybackState('playing');
       this._updateMediaSessionPosition();
+      if (this.currentTrack) {
+        db.recordPlayHistory(this.currentTrack.id)
+          .then(() => this._emit('historychange', { trackId: this.currentTrack?.id }))
+          .catch(() => {});
+      }
       this._emit('state', this.getSnapshot());
     });
 

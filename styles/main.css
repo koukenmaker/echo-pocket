@@ -227,7 +227,7 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 18px 8px;
+  padding: 8px 16px 4px;
   gap: 12px;
 }
 
@@ -238,15 +238,15 @@ input:focus-visible {
 }
 
 .brand-icon {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 8px;
   box-shadow: var(--shadow-sm);
 }
 
 .brand-title {
   margin: 0;
-  font-size: 17px;
+  font-size: 16.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
@@ -265,7 +265,7 @@ input:focus-visible {
   font-weight: 600;
   color: var(--ink-secondary);
   background: var(--bg-subtle);
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
 }
 
@@ -289,11 +289,11 @@ input:focus-visible {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  padding: 0 16px calc(var(--tabbar-h) + var(--safe-bottom) + 20px);
+  padding: 0 16px calc(var(--tabbar-h) + var(--safe-bottom) + 12px);
 }
 
 .views-container.has-miniplayer {
-  padding-bottom: calc(var(--tabbar-h) + var(--miniplayer-h) + var(--safe-bottom) + 28px);
+  padding-bottom: calc(var(--tabbar-h) + var(--miniplayer-h) + var(--safe-bottom) + 24px);
 }
 
 .view-panel {
@@ -307,13 +307,13 @@ input:focus-visible {
 }
 
 /* ==========================================================================
-   PLAYER VIEW
+   PLAYER VIEW (Engineered to fit iPhone 16 Pro 402x874 cleanly without scroll)
    ========================================================================== */
 
 .player-panel {
   justify-content: space-between;
-  padding-top: 6px;
-  gap: 18px;
+  padding-top: 2px;
+  gap: 0;
   max-width: 480px;
   width: 100%;
   margin: 0 auto;
@@ -327,14 +327,14 @@ input:focus-visible {
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px 18px;
-  gap: 16px;
+  padding: 20px 16px;
+  gap: 14px;
 }
 
 .empty-emblem {
-  width: 96px;
-  height: 96px;
-  border-radius: 26px;
+  width: 88px;
+  height: 88px;
+  border-radius: 24px;
   box-shadow: var(--shadow-md);
 }
 
@@ -366,7 +366,7 @@ input:focus-visible {
 .player-stage {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: clamp(10px, 1.5dvh, 16px);
   flex: 1;
   justify-content: space-evenly;
 }
@@ -377,12 +377,12 @@ input:focus-visible {
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
-  padding: 22px 20px 20px;
+  padding: clamp(14px, 1.9dvh, 20px) 16px clamp(14px, 1.8dvh, 18px);
   box-shadow: var(--shadow-md);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: clamp(10px, 1.4dvh, 15px);
   overflow: hidden;
 }
 
@@ -400,7 +400,7 @@ input:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 72%;
+  max-width: 68%;
   padding: 4px 10px;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
@@ -411,17 +411,47 @@ input:focus-visible {
   text-overflow: ellipsis;
 }
 
+.deck-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .deck-track-pos {
   font-weight: 600;
   color: var(--ink-muted);
   flex-shrink: 0;
 }
 
+.fav-star-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-muted);
+  transition: transform 0.12s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.fav-star-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.fav-star-btn:active {
+  transform: scale(0.88);
+}
+
+.fav-star-btn.is-favorited {
+  color: #e0911b;
+}
+
 /* Geometric Studio Reel Emblem */
 .studio-dial {
   position: relative;
-  width: 148px;
-  height: 148px;
+  width: clamp(104px, 15.5dvh, 140px);
+  height: clamp(104px, 15.5dvh, 140px);
   display: grid;
   place-items: center;
 }
@@ -459,8 +489,8 @@ input:focus-visible {
 
 .dial-core {
   position: relative;
-  width: 96px;
-  height: 96px;
+  width: 66%;
+  height: 66%;
   border-radius: 50%;
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
@@ -469,28 +499,28 @@ input:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .dial-bars {
   display: flex;
   align-items: flex-end;
   gap: 4px;
-  height: 24px;
+  height: 20px;
 }
 
 .dial-bar {
   width: 4px;
   border-radius: 3px;
   background: var(--accent);
-  height: 7px;
+  height: 6px;
   transition: height 0.25s ease, opacity 0.25s ease;
   opacity: 0.45;
 }
 
-.dial-bar:nth-child(2) { height: 14px; }
-.dial-bar:nth-child(3) { height: 20px; }
-.dial-bar:nth-child(4) { height: 11px; }
+.dial-bar:nth-child(2) { height: 12px; }
+.dial-bar:nth-child(3) { height: 18px; }
+.dial-bar:nth-child(4) { height: 10px; }
 
 .studio-dial.is-playing .dial-bar {
   opacity: 1;
@@ -503,12 +533,12 @@ input:focus-visible {
 .studio-dial.is-playing .dial-bar:nth-child(4) { animation-delay: 0.12s; }
 
 @keyframes eqPulse {
-  0% { height: 6px; }
-  100% { height: 24px; }
+  0% { height: 5px; }
+  100% { height: 20px; }
 }
 
 .dial-speed-readout {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink-secondary);
 }
@@ -520,10 +550,10 @@ input:focus-visible {
 
 .now-title {
   margin: 0;
-  font-size: 18px;
+  font-size: clamp(16px, 2.1dvh, 18px);
   font-weight: 700;
   letter-spacing: -0.02em;
-  line-height: 1.35;
+  line-height: 1.32;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -536,8 +566,11 @@ input:focus-visible {
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
-  margin-top: 8px;
-  min-height: 22px;
+  margin-top: 6px;
+}
+
+.status-badges:empty {
+  display: none;
 }
 
 .status-badge {
@@ -567,13 +600,13 @@ input:focus-visible {
 .timeline-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   padding: 0 2px;
 }
 
 .scrubber-wrap {
   position: relative;
-  height: 36px;
+  height: 32px;
   display: flex;
   align-items: center;
   cursor: pointer;
@@ -715,7 +748,7 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 4px 0;
+  padding: 2px 0;
 }
 
 .transport-btn {
@@ -733,8 +766,8 @@ input:focus-visible {
 }
 
 .transport-track-btn {
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   color: var(--ink-secondary);
 }
 
@@ -744,8 +777,8 @@ input:focus-visible {
 }
 
 .transport-skip-btn {
-  width: 60px;
-  height: 60px;
+  width: clamp(54px, 6.8dvh, 60px);
+  height: clamp(54px, 6.8dvh, 60px);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-sm);
@@ -764,8 +797,8 @@ input:focus-visible {
 }
 
 .transport-play-btn {
-  width: 74px;
-  height: 74px;
+  width: clamp(64px, 8.2dvh, 72px);
+  height: clamp(64px, 8.2dvh, 72px);
   background: var(--accent);
   color: var(--accent-ink);
   box-shadow: 0 10px 26px rgba(216, 81, 45, 0.34);
@@ -783,10 +816,10 @@ input:focus-visible {
 
 .speed-stepper-bar {
   display: grid;
-  grid-template-columns: 74px 1fr 74px;
+  grid-template-columns: 72px 1fr 72px;
   align-items: center;
-  gap: 8px;
-  padding: 6px;
+  gap: 6px;
+  padding: 5px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
@@ -794,7 +827,7 @@ input:focus-visible {
 }
 
 .speed-step-btn {
-  height: 40px;
+  height: 38px;
   border-radius: 11px;
   background: var(--bg-subtle);
   color: var(--ink-primary);
@@ -819,7 +852,7 @@ input:focus-visible {
 }
 
 .speed-reset-btn {
-  height: 40px;
+  height: 38px;
   border-radius: 11px;
   display: flex;
   align-items: center;
@@ -866,9 +899,9 @@ input:focus-visible {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-height: 58px;
-  padding: 8px 6px;
+  gap: 3px;
+  min-height: 52px;
+  padding: 6px 4px;
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-hairline);
@@ -918,6 +951,81 @@ input:focus-visible {
 .library-panel {
   gap: 14px;
   padding-top: 6px;
+}
+
+.library-mode-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 3-Mode Library Switcher: Folders | Favorites | Recent 5 History */
+.library-mode-bar {
+  display: grid;
+  grid-template-columns: 1fr 1.38fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.library-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 38px;
+  padding: 6px 4px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--ink-secondary);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.library-mode-btn.is-active {
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-sm);
+}
+
+.mode-count {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.library-mode-btn.is-active .mode-count {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.track-folder-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 170px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.track-time-ago {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.track-action-btn.is-favorited {
+  color: #e0911b;
 }
 
 /* Breadcrumb Directory Bar */

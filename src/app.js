@@ -18,6 +18,7 @@ import {
   clamp,
   compareNatural,
   formatBytes,
+  formatRelativeTime,
   formatTime,
   inferAudioMimeType,
   isIosNonStandalone,
@@ -34,8 +35,11 @@ const DIAL_CIRCUMFERENCE = 2 * Math.PI * 74; // r=74 in index.html SVG
 
 const state = {
   activeTab: 'player', // 'player' | 'library' | 'settings'
+  libraryMode: 'folders', // 'folders' | 'favorites' | 'history'
   allFolders: [],
   allTracks: [],
+  favorites: [],
+  history: [],
   currentFolderId: null, // null = root ('__root__')
   childFolders: [],
   directTracks: [],
@@ -75,6 +79,9 @@ const els = {
   emptyCloudGuideBtn: $('emptyCloudGuideBtn'),
   deckPlaylistPill: $('deckPlaylistPill'),
   deckTrackPos: $('deckTrackPos'),
+  btnFavoriteTrack: $('btnFavoriteTrack'),
+  iconStarOutline: $('iconStarOutline'),
+  iconStarFilled: $('iconStarFilled'),
   studioDial: $('studioDial'),
   dialProgressArc: $('dialProgressArc'),
   dialSpeedReadout: $('dialSpeedReadout'),
@@ -120,7 +127,12 @@ const els = {
   btnLockMode: $('btnLockMode'),
   lockModeVal: $('lockModeVal'),
 
-  // Library (Directory Browser)
+  // Library (3-mode switcher + Directory Browser + Favorites + History)
+  favCountBadge: $('favCountBadge'),
+  historyCountBadge: $('historyCountBadge'),
+  foldersModePane: $('foldersModePane'),
+  favoritesModePane: $('favoritesModePane'),
+  historyModePane: $('historyModePane'),
   btnFolderBack: $('btnFolderBack'),
   breadcrumbTrail: $('breadcrumbTrail'),
   btnCreateFolder: $('btnCreateFolder'),
@@ -145,6 +157,14 @@ const els = {
   libraryEmptyDesc: $('libraryEmptyDesc'),
   libEmptyDemoBtn: $('libEmptyDemoBtn'),
   libCloudGuideBtn: $('libCloudGuideBtn'),
+  favoritesSubmeta: $('favoritesSubmeta'),
+  btnPlayAllFavorites: $('btnPlayAllFavorites'),
+  favoriteList: $('favoriteList'),
+  favoritesEmpty: $('favoritesEmpty'),
+  historySubmeta: $('historySubmeta'),
+  btnClearHistory: $('btnClearHistory'),
+  historyList: $('historyList'),
+  historyEmpty: $('historyEmpty'),
 
   // Settings & Uninstall
   statPlaylists: $('statPlaylists'),
@@ -303,14 +323,62 @@ function getFolderStats(folderId) {
 // Library Data & Directory Browser Rendering
 // ============================================================================
 
+function setLibraryMode(mode) {
+  const valid = mode === 'favorites' || mode === 'history' ? mode : 'folders';
+  state.libraryMode = valid;
+
+  els.foldersModePane.hidden = valid !== 'folders';
+  els.favoritesModePane.hidden = valid !== 'favorites';
+  els.historyModePane.hidden = valid !== 'history';
+
+  document.querySelectorAll('[data-libmode]').forEach((btn) => {
+    const active = btn.dataset.libmode === valid;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+
+  if (valid === 'favorites') {
+    renderFavoritesList();
+  } else if (valid === 'history') {
+    renderHistoryList();
+  }
+}
+
+async function refreshFavoritesAndHistory() {
+  const [favorites, history] = await Promise.all([
+    db.listFavoriteTracks(),
+    db.listPlayHistory(),
+  ]);
+  state.favorites = favorites;
+  state.history = history;
+
+  els.favCountBadge.textContent = String(favorites.length);
+  els.favCountBadge.hidden = favorites.length === 0;
+
+  els.historyCountBadge.textContent = String(history.length);
+  els.historyCountBadge.hidden = history.length === 0;
+
+  renderFavoritesList();
+  renderHistoryList();
+}
+
 async function refreshLibrary(targetFolderId = state.currentFolderId) {
-  const [allFolders, allTracks] = await Promise.all([
+  const [allFolders, allTracks, favorites, history] = await Promise.all([
     db.listPlaylists(),
     db.listAllTracks(),
+    db.listFavoriteTracks(),
+    db.listPlayHistory(),
   ]);
 
   state.allFolders = allFolders;
   state.allTracks = allTracks;
+  state.favorites = favorites;
+  state.history = history;
+
+  els.favCountBadge.textContent = String(favorites.length);
+  els.favCountBadge.hidden = favorites.length === 0;
+  els.historyCountBadge.textContent = String(history.length);
+  els.historyCountBadge.hidden = history.length === 0;
 
   // Validate currentFolderId (fall back to root if deleted)
   if (
@@ -338,6 +406,8 @@ async function refreshLibrary(targetFolderId = state.currentFolderId) {
   renderBreadcrumbs();
   renderFolderHeader();
   renderFolderAndTrackLists();
+  renderFavoritesList();
+  renderHistoryList();
   refreshStorageSummary();
 }
 
@@ -628,6 +698,8 @@ function renderFolderAndTrackLists() {
       actions.append(upBtn, downBtn);
     }
 
+    actions.appendChild(createStarButton(track));
+
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'track-action-btn is-danger';
@@ -648,6 +720,181 @@ function renderFolderAndTrackLists() {
 
     li.append(playArea, actions);
     els.trackList.appendChild(li);
+  });
+}
+
+function createStarButton(track) {
+  const isFav = Boolean(track.favorite);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'track-action-btn';
+  if (isFav) btn.classList.add('is-favorited');
+  btn.setAttribute('aria-label', isFav ? `${track.title} をお気に入り解除` : `${track.title} をお気に入りに追加`);
+  btn.setAttribute('aria-pressed', String(isFav));
+  btn.innerHTML = isFav
+    ? `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`
+    : `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+  btn.addEventListener('click', () => toggleFavorite(track.id));
+  return btn;
+}
+
+async function toggleFavorite(trackId) {
+  if (!trackId) return;
+  const updated = await db.toggleTrackFavorite(trackId);
+  if (!updated) return;
+
+  // Keep player's active track & queue synced immediately
+  if (player.currentTrack?.id === trackId) {
+    player.currentTrack = { ...player.currentTrack, favorite: updated.favorite, favoritedAt: updated.favoritedAt };
+  }
+  if (Array.isArray(player.tracks)) {
+    const idx = player.tracks.findIndex((t) => t.id === trackId);
+    if (idx >= 0) {
+      player.tracks[idx] = { ...player.tracks[idx], favorite: updated.favorite, favoritedAt: updated.favoritedAt };
+    }
+  }
+
+  await refreshLibrary(state.currentFolderId);
+  renderFavoriteButton(player.getSnapshot());
+  showToast(updated.favorite ? '★ お気に入りに追加しました' : 'お気に入りから外しました');
+}
+
+function buildTrackRowElement(track, { indexLabel, folderPath, timeAgoLabel = '', onPlay }) {
+  const isCurrent = player.currentTrack?.id === track.id;
+
+  const li = document.createElement('li');
+  li.className = 'track-item';
+  if (isCurrent) li.classList.add('is-current');
+
+  const playArea = document.createElement('button');
+  playArea.type = 'button';
+  playArea.className = 'track-play-area';
+
+  const badge = document.createElement('span');
+  badge.className = 'track-index-badge tabular';
+  badge.textContent = isCurrent && !player.audio.paused ? '▶' : String(indexLabel);
+
+  const info = document.createElement('div');
+  info.className = 'track-info';
+
+  const titleEl = document.createElement('div');
+  titleEl.className = 'track-title';
+  titleEl.textContent = track.title;
+
+  const metaEl = document.createElement('div');
+  metaEl.className = 'track-meta tabular';
+  metaEl.style.flexWrap = 'wrap';
+
+  if (folderPath) {
+    const folderTag = document.createElement('span');
+    folderTag.className = 'track-folder-tag';
+    folderTag.textContent = folderPath;
+    metaEl.appendChild(folderTag);
+  }
+
+  const dur = isCurrent ? player.getDuration() : track.duration || 0;
+  const pos = isCurrent ? player.getCurrentTime() : track.position || 0;
+
+  if (pos > 1 && dur > 0) {
+    const resumeSpan = document.createElement('span');
+    resumeSpan.className = 'track-resume-pill';
+    resumeSpan.textContent = `${formatTime(pos)} / ${formatTime(dur)}`;
+    metaEl.appendChild(resumeSpan);
+  } else if (dur > 0) {
+    const durSpan = document.createElement('span');
+    durSpan.textContent = formatTime(dur);
+    metaEl.appendChild(durSpan);
+  }
+
+  if (timeAgoLabel) {
+    const agoSpan = document.createElement('span');
+    agoSpan.className = 'track-time-ago';
+    agoSpan.textContent = timeAgoLabel;
+    metaEl.appendChild(agoSpan);
+  }
+
+  info.append(titleEl, metaEl);
+
+  if (pos > 1 && dur > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'track-mini-progress';
+    const fill = document.createElement('div');
+    fill.className = 'track-mini-progress-fill';
+    fill.style.width = `${clamp((pos / dur) * 100, 0, 100)}%`;
+    bar.appendChild(fill);
+    info.appendChild(bar);
+  }
+
+  playArea.append(badge, info);
+  playArea.addEventListener('click', onPlay);
+
+  const actions = document.createElement('div');
+  actions.className = 'track-item-actions';
+  actions.appendChild(createStarButton(track));
+
+  li.append(playArea, actions);
+  return li;
+}
+
+function renderFavoritesList() {
+  const favs = state.favorites;
+  els.favoritesSubmeta.textContent = `${favs.length}曲`;
+  els.btnPlayAllFavorites.hidden = favs.length === 0;
+  els.favoritesEmpty.hidden = favs.length > 0;
+  els.favoriteList.innerHTML = '';
+
+  const favQueueObj = { id: '__favorites__', name: '★ お気に入り' };
+
+  favs.forEach((track, idx) => {
+    const row = buildTrackRowElement(track, {
+      indexLabel: idx + 1,
+      folderPath: getFolderDisplayPath(track.playlistId),
+      onPlay: async () => {
+        if (player.currentTrack?.id === track.id) {
+          await player.togglePlayPause();
+        } else {
+          await player.loadTrack(favQueueObj, favs, track.id, { autoplay: true });
+        }
+        if (!desktopMedia.matches) {
+          setActiveTab('player');
+        }
+      },
+    });
+    els.favoriteList.appendChild(row);
+  });
+}
+
+function renderHistoryList() {
+  const items = state.history;
+  els.historySubmeta.textContent =
+    items.length > 0 ? `直近 ${items.length}件（最大5件）` : '直近5件まで自動記録';
+  els.btnClearHistory.hidden = items.length === 0;
+  els.historyEmpty.hidden = items.length > 0;
+  els.historyList.innerHTML = '';
+
+  items.forEach(({ track, playedAt }, idx) => {
+    const folderKey = track.playlistId || db.ROOT_FOLDER_ID;
+    const row = buildTrackRowElement(track, {
+      indexLabel: idx + 1,
+      folderPath: getFolderDisplayPath(folderKey),
+      timeAgoLabel: formatRelativeTime(playedAt),
+      onPlay: async () => {
+        if (player.currentTrack?.id === track.id) {
+          await player.togglePlayPause();
+        } else {
+          const folderTracks = await db.listTracksByPlaylist(folderKey);
+          if (folderTracks.length > 0) {
+            await player.loadTrack(getFolderPlaylistObject(folderKey), folderTracks, track.id, {
+              autoplay: true,
+            });
+          }
+        }
+        if (!desktopMedia.matches) {
+          setActiveTab('player');
+        }
+      },
+    });
+    els.historyList.appendChild(row);
   });
 }
 
@@ -694,11 +941,24 @@ function renderPlayerFull() {
   els.nowTitle.textContent = snap.currentTrack.title;
   els.miniTitle.textContent = snap.currentTrack.title;
 
+  renderFavoriteButton(snap);
   renderPlayState(snap);
   renderTimeAndScrubber(snap);
   renderUtilityControls(snap);
   renderABControls(snap);
   renderStatusBadges(snap);
+}
+
+function renderFavoriteButton(snap) {
+  const isFav = Boolean(snap?.currentTrack?.favorite);
+  els.btnFavoriteTrack.classList.toggle('is-favorited', isFav);
+  els.btnFavoriteTrack.setAttribute('aria-pressed', String(isFav));
+  els.btnFavoriteTrack.setAttribute(
+    'aria-label',
+    isFav ? 'お気に入りから外す' : 'お気に入りに登録'
+  );
+  els.iconStarOutline.toggleAttribute('hidden', isFav);
+  els.iconStarFilled.toggleAttribute('hidden', !isFav);
 }
 
 function renderPlayState(snap) {
@@ -1243,6 +1503,39 @@ function bindEvents() {
     btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
   });
 
+  // Library 3-mode switcher (Folders | Favorites | Recent 5 History)
+  document.querySelectorAll('[data-libmode]').forEach((btn) => {
+    btn.addEventListener('click', () => setLibraryMode(btn.dataset.libmode));
+  });
+
+  // Player favorite toggle
+  els.btnFavoriteTrack.addEventListener('click', () => {
+    if (player.currentTrack) {
+      toggleFavorite(player.currentTrack.id);
+    }
+  });
+
+  // Play all favorites
+  els.btnPlayAllFavorites.addEventListener('click', async () => {
+    if (state.favorites.length === 0) return;
+    await player.loadTrack(
+      { id: '__favorites__', name: '★ お気に入り' },
+      state.favorites,
+      state.favorites[0].id,
+      { autoplay: true }
+    );
+    if (!desktopMedia.matches) {
+      setActiveTab('player');
+    }
+  });
+
+  // Clear playback history
+  els.btnClearHistory.addEventListener('click', async () => {
+    await db.clearPlayHistory();
+    await refreshFavoritesAndHistory();
+    showToast('再生履歴をクリアしました');
+  });
+
   // File pickers
   const triggerAudioPicker = () => {
     els.audioFileInput.value = '';
@@ -1549,17 +1842,26 @@ function bindEvents() {
   player.addEventListener('trackchange', () => {
     renderPlayerFull();
     renderFolderAndTrackLists();
+    renderFavoritesList();
+    renderHistoryList();
   });
   player.addEventListener('state', (e) => {
     renderPlayState(e.detail);
     renderFolderAndTrackLists();
+    renderFavoritesList();
+    renderHistoryList();
     updateMiniPlayerVisibility();
+  });
+  player.addEventListener('historychange', () => {
+    refreshFavoritesAndHistory();
   });
   player.addEventListener('time', (e) => {
     renderTimeAndScrubber(e.detail);
   });
   player.addEventListener('trackmeta', () => {
     renderFolderAndTrackLists();
+    renderFavoritesList();
+    renderHistoryList();
   });
   player.addEventListener('settings', () => {
     renderUtilityControls(player.getSnapshot());

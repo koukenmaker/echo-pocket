@@ -185,3 +185,31 @@ export function isIosNonStandalone() {
     navigator.standalone === true;
   return isIOS && !isStandalone;
 }
+
+/**
+ * Push a trackId to the front of a playback history array, deduplicating
+ * existing entries and capping the list length (default: 5).
+ */
+export function pushHistoryEntry(history, trackId, playedAt = Date.now(), maxItems = 5) {
+  if (!trackId) return Array.isArray(history) ? history.slice(0, maxItems) : [];
+  const list = Array.isArray(history) ? history : [];
+  const filtered = list.filter((item) => item && item.trackId && item.trackId !== trackId);
+  return [{ trackId, playedAt }, ...filtered].slice(0, maxItems);
+}
+
+/**
+ * Format a past timestamp as a concise Japanese relative label.
+ */
+export function formatRelativeTime(timestamp, now = Date.now()) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
+  if (diffSec < 60) return 'たった今';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}時間前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 7) return `${diffDay}日前`;
+  const d = new Date(timestamp);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}

@@ -5,10 +5,12 @@ import {
   cleanTrackTitle,
   compareNatural,
   formatBytes,
+  formatRelativeTime,
   formatTime,
   inferAudioMimeType,
   isSupportedAudioFile,
   isZipFile,
+  pushHistoryEntry,
 } from '../src/utils.js';
 
 test('compareNatural sorts English textbook track numbers naturally', () => {
@@ -54,4 +56,31 @@ test('formatBytes renders clean human-readable sizes', () => {
   assert.equal(formatBytes(0), '0 B');
   assert.equal(formatBytes(1024), '1.0 KB');
   assert.equal(formatBytes(15 * 1024 * 1024), '15.0 MB');
+});
+
+test('pushHistoryEntry deduplicates and caps recent playback history at 5 items', () => {
+  let hist = [];
+  for (let i = 1; i <= 7; i += 1) {
+    hist = pushHistoryEntry(hist, `trk_${i}`, i * 1000, 5);
+  }
+  assert.deepEqual(
+    hist.map((h) => h.trackId),
+    ['trk_7', 'trk_6', 'trk_5', 'trk_4', 'trk_3']
+  );
+
+  // Re-playing an existing entry moves it to the top without duplicating
+  hist = pushHistoryEntry(hist, 'trk_5', 9000, 5);
+  assert.deepEqual(
+    hist.map((h) => h.trackId),
+    ['trk_5', 'trk_7', 'trk_6', 'trk_4', 'trk_3']
+  );
+  assert.equal(hist[0].playedAt, 9000);
+});
+
+test('formatRelativeTime produces concise Japanese relative labels', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(formatRelativeTime(now - 20_000, now), 'たった今');
+  assert.equal(formatRelativeTime(now - 5 * 60_000, now), '5分前');
+  assert.equal(formatRelativeTime(now - 3 * 3600_000, now), '3時間前');
+  assert.equal(formatRelativeTime(now - 2 * 86400_000, now), '2日前');
 });

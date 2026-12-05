@@ -8,11 +8,12 @@
  * - meta:      { key, value }                 (settings, lastPlayback, etc.)
  */
 
-import { compareNatural, generateId } from './utils.js';
+import { compareNatural, generateId, pushHistoryEntry } from './utils.js';
 
 export const DB_NAME = 'echo-pocket-db';
 export const DB_VERSION = 1;
 export const ROOT_FOLDER_ID = '__root__';
+export const MAX_HISTORY_ITEMS = 5;
 
 export const DEFAULT_SETTINGS = Object.freeze({
   skipSeconds: 5,
@@ -429,6 +430,72 @@ export async function deleteTrack(trackId) {
     tx.objectStore('tracks').delete(trackId);
     tx.objectStore('blobs').delete(trackId);
   });
+  const history = await getMeta('playHistory', []);
+  if (Array.isArray(history) && history.some((h) => h.trackId === trackId)) {
+    await setMeta(
+      'playHistory',
+      history.filter((h) => h.trackId !== trackId)
+    );
+  }
+}
+
+// --- Favorites & Playback History (up to 5 recent tracks) ---
+
+export async function toggleTrackFavorite(trackId) {
+  let updated = null;
+  await runTx('tracks', 'readwrite', (tx) => {
+    const store = tx.objectStore('tracks');
+    const req = store.get(trackId);
+    req.onsuccess = () => {
+      if (!req.result) return;
+      const nextFav = !req.result.favorite;
+      updated = {
+        ...req.result,
+        favorite: nextFav,
+        favoritedAt: nextFav ? Date.now() : null,
+      };
+      store.put(updated);
+    };
+  });
+  return updated;
+}
+
+export async function listFavoriteTracks() {
+  const all = await listAllTracks();
+  return all
+    .filter((t) => Boolean(t.favorite))
+    .sort((a, b) => (b.favoritedAt || 0) - (a.favoritedAt || 0));
+}
+
+export async function recordPlayHistory(trackId, limit = MAX_HISTORY_ITEMS) {
+  if (!trackId) return [];
+  const current = await getMeta('playHistory', []);
+  const next = pushHistoryEntry(current, trackId, Date.now(), limit);
+  await setMeta('playHistory', next);
+  return next;
+}
+
+export async function listPlayHistory(limit = MAX_HISTORY_ITEMS) {
+  const [rawHistory, allTracks] = await Promise.all([
+    getMeta('playHistory', []),
+    listAllTracks(),
+  ]);
+  if (!Array.isArray(rawHistory) || rawHistory.length === 0) return [];
+  const trackMap = new Map(allTracks.map((t) => [t.id, t]));
+  const result = [];
+  for (const entry of rawHistory) {
+    if (!entry?.trackId) continue;
+    const track = trackMap.get(entry.trackId);
+    if (track) {
+      result.push({ track, playedAt: entry.playedAt || 0 });
+      if (result.length >= limit) break;
+    }
+  }
+  return result;
+}
+
+export async function clearPlayHistory() {
+  await setMeta('playHistory', []);
 }
 
 export async function reorderTracks(playlistId, orderedTrackIds) {
