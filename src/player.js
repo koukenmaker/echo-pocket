@@ -40,6 +40,7 @@ export class AudioPlayerController extends EventTarget {
     this.lastPersistTs = 0;
     this._loadToken = 0;
     this._sourceTrackId = null;
+    this._wantAutoplay = false;
 
     // A-B Repeat state
     this.ab = { a: null, b: null, active: false };
@@ -66,16 +67,21 @@ export class AudioPlayerController extends EventTarget {
     const a = this.audio;
 
     a.addEventListener('loadedmetadata', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
       const dur = Number.isFinite(a.duration) ? a.duration : 0;
 
       // Apply pending resume position cleanly after metadata loads (critical for iOS Safari)
       if (this.pendingSeekTime !== null) {
         const target = dur > 0 ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25)) : Math.max(0, this.pendingSeekTime);
-        this.pendingSeekTime = null;
         try {
           a.currentTime = target;
+          if (target <= 1.5 || Math.abs(a.currentTime - target) <= 1.5) {
+            this.pendingSeekTime = null;
+          } else {
+            this.pendingSeekTime = target;
+          }
         } catch {
-          // ignore
+          this.pendingSeekTime = target;
         }
       }
 
@@ -96,11 +102,16 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('durationchange', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
       this._updateMediaSessionPosition();
       this._emit('time', this.getSnapshot());
     });
 
     a.addEventListener('timeupdate', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
+      if (!a.paused && this.pendingSeekTime !== null && a.currentTime > 0) {
+        this.pendingSeekTime = null;
+      }
       this._checkABLoop();
       this._emit('time', this.getSnapshot());
 
@@ -112,6 +123,7 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('play', () => {
+      this._wantAutoplay = false;
       this._applyPlaybackRateToElement();
       this._startABWatcher();
       this._updateMediaSessionPlaybackState('playing');
@@ -126,6 +138,11 @@ export class AudioPlayerController extends EventTarget {
 
     a.addEventListener('pause', () => {
       this._stopABWatcher();
+      this._wantAutoplay = false;
+      if (!this.currentTrack) {
+        this._updateMediaSessionPlaybackState('none');
+        return;
+      }
       this.persistCurrentPosition();
       this._updateMediaSessionPlaybackState('paused');
       this._updateMediaSessionPosition();
@@ -133,6 +150,13 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('seeked', () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) return;
+      if (
+        this.pendingSeekTime !== null &&
+        Math.abs(a.currentTime - this.pendingSeekTime) <= 1.5
+      ) {
+        this.pendingSeekTime = null;
+      }
       this.persistCurrentPosition();
       this._updateMediaSessionPosition();
       this._emit('time', this.getSnapshot());
@@ -144,16 +168,29 @@ export class AudioPlayerController extends EventTarget {
     });
 
     a.addEventListener('error', async () => {
+      if (!this.currentTrack || this._sourceTrackId !== this.currentTrack.id) {
+        return;
+      }
+      const token = this._loadToken;
       // If SW streaming failed for any reason, transparently retry once with direct Blob URL
-      if (this.usedSwUrl && !this.fallbackTried && this.currentTrack) {
+      if (this.usedSwUrl && !this.fallbackTried) {
         this.fallbackTried = true;
-        const wasPlaying = !a.paused;
-        const resumePos = Number.isFinite(a.currentTime) ? a.currentTime : this.pendingSeekTime || 0;
-        await this._loadAudioSource(this.currentTrack, {
-          forceBlobFallback: true,
-          seekTime: resumePos,
-          autoplay: wasPlaying,
-        });
+        const wasPlaying = !a.paused || this._wantAutoplay;
+        const resumePos = this.getCurrentTime();
+        try {
+          await this._loadAudioSource(this.currentTrack, {
+            forceBlobFallback: true,
+            seekTime: resumePos,
+            autoplay: wasPlaying,
+            loadToken: token,
+          });
+        } catch {
+          if (token === this._loadToken) {
+            this._emit('error', {
+              message: 'この音声ファイルを再生できませんでした。形式が非対応かファイルが破損している可能性があります。',
+            });
+          }
+        }
         return;
       }
       this._emit('error', {
@@ -254,15 +291,21 @@ export class AudioPlayerController extends EventTarget {
   stopAndClear() {
     this._loadToken += 1;
     this._sourceTrackId = null;
-    this.audio.pause();
-    this.audio.removeAttribute('src');
-    this.audio.load();
-    this._revokeObjectUrl();
+    this._wantAutoplay = false;
+    this.pendingSeekTime = null;
+    this.usedSwUrl = false;
+    this.fallbackTried = false;
     this.playlist = null;
     this.tracks = [];
     this.currentIndex = -1;
     this.currentTrack = null;
     this.clearAB();
+    this.cancelSleepTimer();
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+    this._revokeObjectUrl();
+    this._updateMediaSessionMetadata();
     this._updateMediaSessionPlaybackState('none');
     this._emit('state', this.getSnapshot());
   }
@@ -339,6 +382,7 @@ export class AudioPlayerController extends EventTarget {
     if (loadToken !== this._loadToken) return false;
     this.pendingSeekTime = seekTime;
     this.fallbackTried = forceBlobFallback;
+    this._wantAutoplay = Boolean(autoplay);
 
     const canUseSw =
       !forceBlobFallback &&
@@ -411,6 +455,25 @@ export class AudioPlayerController extends EventTarget {
 
   async play() {
     if (!this.currentTrack) return;
+    if (
+      this.pendingSeekTime !== null &&
+      this.audio.readyState >= 1 &&
+      this._sourceTrackId === this.currentTrack.id
+    ) {
+      const dur = this.getDuration();
+      const target =
+        dur > 0
+          ? clamp(this.pendingSeekTime, 0, Math.max(0, dur - 0.25))
+          : Math.max(0, this.pendingSeekTime);
+      try {
+        this.audio.currentTime = target;
+        if (target <= 1.5 || Math.abs(this.audio.currentTime - target) <= 1.5) {
+          this.pendingSeekTime = null;
+        }
+      } catch {
+        // retry after metadata loads
+      }
+    }
     this._applyPlaybackRateToElement();
     try {
       await this.audio.play();
@@ -438,9 +501,10 @@ export class AudioPlayerController extends EventTarget {
     if (!this.currentTrack) return;
     const dur = this.getDuration();
     const target = dur > 0 ? clamp(seconds, 0, dur) : Math.max(0, seconds);
-    if (this.audio.readyState >= 1) {
+    if (this.audio.readyState >= 1 && this._sourceTrackId === this.currentTrack.id) {
       try {
         this.audio.currentTime = target;
+        this.pendingSeekTime = null;
       } catch {
         this.pendingSeekTime = target;
       }
@@ -564,22 +628,24 @@ export class AudioPlayerController extends EventTarget {
   // --- Auto-Resume Persistence ---
 
   async persistCurrentPosition() {
-    if (!this.currentTrack || !this.playlist) return;
+    if (!this.currentTrack || !this.playlist || this._sourceTrackId !== this.currentTrack.id) return;
+    const trackId = this.currentTrack.id;
+    const playlistId = this.playlist.id;
     const pos = this.getCurrentTime();
     const dur = this.getDuration();
     // If within 1.5s of the very end, store 0 so resuming doesn't instantly end
     const storedPos = dur > 5 && dur - pos < 1.5 ? 0 : pos;
 
     this.currentTrack = { ...this.currentTrack, position: storedPos };
-    if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === this.currentTrack.id) {
+    if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === trackId) {
       this.tracks[this.currentIndex] = this.currentTrack;
     }
 
     await Promise.all([
-      db.updateTrackMeta(this.currentTrack.id, { position: storedPos }).catch(() => {}),
+      db.updateTrackMeta(trackId, { position: storedPos }).catch(() => {}),
       db.saveLastPlayback({
-        playlistId: this.playlist.id,
-        trackId: this.currentTrack.id,
+        playlistId,
+        trackId,
         position: storedPos,
       }).catch(() => {}),
     ]);
@@ -842,7 +908,7 @@ export class AudioPlayerController extends EventTarget {
   // --- Read Helpers ---
 
   getCurrentTime() {
-    if (this.pendingSeekTime !== null && this.audio.readyState < 1) {
+    if (this.pendingSeekTime !== null) {
       return this.pendingSeekTime;
     }
     return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
