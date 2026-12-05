@@ -124,3 +124,147 @@ test('Issue #1: openDatabase recovers after synchronous indexedDB.open throw and
   };
   await assert.rejects(() => db.openDatabase(), /他の画面|ブロック|blocked/i);
 });
+
+test('Issue #2: deletePlaylistRecursive cleans playHistory and lastPlayback atomically in one transaction', async () => {
+  await resetDbForTest();
+  const fDel = await db.createPlaylist('To Delete');
+  const fSub = await db.createPlaylist('Subfolder', fDel.id);
+  const fKeep = await db.createPlaylist('Keep');
+
+  const d1 = await db.addTrackWithBlob({
+    playlistId: fDel.id,
+    title: 'Del 1',
+    fileName: 'd1.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['d1'], { type: 'audio/mpeg' }),
+  });
+  const d2 = await db.addTrackWithBlob({
+    playlistId: fSub.id,
+    title: 'Del 2',
+    fileName: 'd2.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['d2'], { type: 'audio/mpeg' }),
+  });
+  const k1 = await db.addTrackWithBlob({
+    playlistId: fKeep.id,
+    title: 'Keep 1',
+    fileName: 'k1.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['k1'], { type: 'audio/mpeg' }),
+  });
+  const k2 = await db.addTrackWithBlob({
+    playlistId: fKeep.id,
+    title: 'Keep 2',
+    fileName: 'k2.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['k2'], { type: 'audio/mpeg' }),
+  });
+  const k3 = await db.addTrackWithBlob({
+    playlistId: fKeep.id,
+    title: 'Keep 3',
+    fileName: 'k3.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['k3'], { type: 'audio/mpeg' }),
+  });
+
+  // Record 5 items in playHistory: [d2, d1, k2, k1] plus lastPlayback pointing to d2
+  await db.recordPlayHistory(k1.id);
+  await db.recordPlayHistory(k2.id);
+  await db.recordPlayHistory(d1.id);
+  await db.recordPlayHistory(d2.id);
+  await db.saveLastPlayback({ playlistId: fSub.id, trackId: d2.id, position: 42 });
+
+  const txLog = [];
+  fakeIdb.hooks.onTransaction = ({ storeNames, mode }) => {
+    txLog.push({ storeNames, mode });
+  };
+
+  const res = await db.deletePlaylistRecursive(fDel.id);
+  fakeIdb.hooks.onTransaction = null;
+
+  assert.equal(txLog.length, 1, 'deletePlaylistRecursive must run in a single atomic transaction');
+  assert.equal(txLog[0].mode, 'readwrite');
+  assert.equal(res.deletedFolderIds.has(fDel.id), true);
+  assert.equal(res.deletedFolderIds.has(fSub.id), true);
+  assert.equal(res.deletedTrackIds.has(d1.id), true);
+  assert.equal(res.deletedTrackIds.has(d2.id), true);
+
+  // playHistory must have deleted tombstones removed so new plays do not evict valid tracks
+  const rawHistory = await db.getMeta('playHistory', []);
+  assert.deepEqual(
+    rawHistory.map((h) => h.trackId),
+    [k2.id, k1.id],
+    'deleted folder tracks must be purged from meta.playHistory'
+  );
+  await db.recordPlayHistory(k3.id);
+  const visibleHistory = await db.listPlayHistory();
+  assert.deepEqual(
+    visibleHistory.map((h) => h.track.id),
+    [k3.id, k2.id, k1.id]
+  );
+
+  // lastPlayback referencing deleted track must be cleared
+  assert.equal(await db.getLastPlayback(), null);
+});
+
+test('Issue #2: deletePlaylistRecursive refuses null or ROOT_FOLDER_ID without wiping library', async () => {
+  await resetDbForTest();
+  const folder = await db.createPlaylist('Important Book');
+  const rootTrack = await db.addTrackWithBlob({
+    playlistId: db.ROOT_FOLDER_ID,
+    title: 'Root Track',
+    fileName: 'root.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['r'], { type: 'audio/mpeg' }),
+  });
+
+  const nullRes = await db.deletePlaylistRecursive(null);
+  const rootRes = await db.deletePlaylistRecursive(db.ROOT_FOLDER_ID);
+
+  assert.equal(nullRes.deletedFolderIds.size, 0);
+  assert.equal(rootRes.deletedTrackIds.size, 0);
+  assert.equal((await db.listPlaylists()).length, 1);
+  assert.equal((await db.listPlaylists())[0].id, folder.id);
+  assert.ok(await db.getTrack(rootTrack.id));
+});
+
+test('Issue #2: deleteTrack and deleteTracks atomically clean playHistory and lastPlayback', async () => {
+  await resetDbForTest();
+  const t1 = await db.addTrackWithBlob({
+    playlistId: db.ROOT_FOLDER_ID,
+    title: 'T1',
+    fileName: '1.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['1'], { type: 'audio/mpeg' }),
+  });
+  const t2 = await db.addTrackWithBlob({
+    playlistId: db.ROOT_FOLDER_ID,
+    title: 'T2',
+    fileName: '2.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['2'], { type: 'audio/mpeg' }),
+  });
+  await db.recordPlayHistory(t1.id);
+  await db.recordPlayHistory(t2.id);
+  await db.saveLastPlayback({ playlistId: db.ROOT_FOLDER_ID, trackId: t1.id, position: 10 });
+
+  const txLog1 = [];
+  fakeIdb.hooks.onTransaction = (info) => txLog1.push(info);
+  await db.deleteTrack(t1.id);
+  fakeIdb.hooks.onTransaction = null;
+
+  assert.equal(txLog1.length, 1, 'deleteTrack should be a single atomic transaction');
+  assert.equal(await db.getLastPlayback(), null, 'lastPlayback for deleted track must be cleared');
+  assert.deepEqual((await db.getMeta('playHistory', [])).map((h) => h.trackId), [t2.id]);
+
+  await db.saveLastPlayback({ playlistId: db.ROOT_FOLDER_ID, trackId: t2.id, position: 15 });
+  const txLog2 = [];
+  fakeIdb.hooks.onTransaction = (info) => txLog2.push(info);
+  await db.deleteTracks([t2.id]);
+  fakeIdb.hooks.onTransaction = null;
+
+  assert.equal(txLog2.length, 1, 'deleteTracks should be a single atomic transaction');
+  assert.equal(await db.getLastPlayback(), null, 'lastPlayback for batch-deleted track must be cleared');
+  assert.deepEqual(await db.getMeta('playHistory', []), []);
+});
+

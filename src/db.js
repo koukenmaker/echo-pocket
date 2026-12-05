@@ -477,29 +477,54 @@ export async function moveTracks(trackIds, targetFolderId) {
   return movedCount;
 }
 
+function purgeMetaReferences(metaStore, deletedTrackIds, deletedFolderIds = null) {
+  if (deletedTrackIds.size > 0) {
+    const histReq = metaStore.get('playHistory');
+    histReq.onsuccess = () => {
+      const history = histReq.result?.value;
+      if (Array.isArray(history) && history.some((h) => deletedTrackIds.has(h?.trackId))) {
+        metaStore.put({
+          key: 'playHistory',
+          value: history.filter((h) => !deletedTrackIds.has(h?.trackId)),
+        });
+      }
+    };
+  }
+
+  const lastReq = metaStore.get('lastPlayback');
+  lastReq.onsuccess = () => {
+    const last = lastReq.result?.value;
+    if (!last) return;
+    const trackDeleted = Boolean(last.trackId && deletedTrackIds.has(last.trackId));
+    let folderDeleted = false;
+    if (deletedFolderIds && deletedFolderIds.size > 0 && last.playlistId) {
+      const basePlId = String(last.playlistId).replace(/^nested:/, '');
+      folderDeleted = deletedFolderIds.has(basePlId);
+    }
+    if (trackDeleted || folderDeleted) {
+      metaStore.delete('lastPlayback');
+    }
+  };
+}
+
 /**
- * Delete multiple tracks atomically and clean them from play history.
+ * Delete multiple tracks atomically and clean them from play history and lastPlayback.
  */
 export async function deleteTracks(trackIds) {
   const idSet = new Set((trackIds || []).filter(Boolean));
   if (idSet.size === 0) return 0;
 
-  await runTx(['tracks', 'blobs'], 'readwrite', (tx) => {
+  await runTx(['tracks', 'blobs', 'meta'], 'readwrite', (tx) => {
     const trackStore = tx.objectStore('tracks');
     const blobStore = tx.objectStore('blobs');
+    const metaStore = tx.objectStore('meta');
     for (const id of idSet) {
       trackStore.delete(id);
       blobStore.delete(id);
     }
+    purgeMetaReferences(metaStore, idSet);
   });
 
-  const history = await getMeta('playHistory', []);
-  if (Array.isArray(history) && history.some((h) => idSet.has(h.trackId))) {
-    await setMeta(
-      'playHistory',
-      history.filter((h) => !idSet.has(h.trackId))
-    );
-  }
   return idSet.size;
 }
 
@@ -513,30 +538,64 @@ export async function renameTrack(trackId, newTitle) {
 }
 
 /**
- * Delete a folder, all nested subfolders, and all audio tracks/blobs inside them.
+ * Delete a folder, all nested subfolders, and all audio tracks/blobs inside them atomically.
  */
 export async function deletePlaylistRecursive(playlistId) {
-  const [allFolders, allTracks] = await Promise.all([listPlaylists(), listAllTracks()]);
-  const folderIds = new Set(collectDescendantFolderIds(allFolders, playlistId));
-  const tracksToDelete = allTracks.filter((t) => folderIds.has(t.playlistId));
+  if (!playlistId || playlistId === ROOT_FOLDER_ID) {
+    return {
+      deletedFolderIds: new Set(),
+      deletedTrackIds: new Set(),
+    };
+  }
 
-  await runTx(['playlists', 'tracks', 'blobs'], 'readwrite', (tx) => {
+  return runTx(['playlists', 'tracks', 'blobs', 'meta'], 'readwrite', (tx, setResult) => {
+    setResult({
+      deletedFolderIds: new Set(),
+      deletedTrackIds: new Set(),
+    });
+
     const plStore = tx.objectStore('playlists');
     const trackStore = tx.objectStore('tracks');
     const blobStore = tx.objectStore('blobs');
-    for (const fid of folderIds) {
-      plStore.delete(fid);
-    }
-    for (const track of tracksToDelete) {
-      trackStore.delete(track.id);
-      blobStore.delete(track.id);
-    }
-  });
+    const metaStore = tx.objectStore('meta');
 
-  return {
-    deletedFolderIds: folderIds,
-    deletedTrackIds: new Set(tracksToDelete.map((t) => t.id)),
-  };
+    let allFolders = null;
+    let allTracks = null;
+
+    const tryDelete = () => {
+      if (!allFolders || !allTracks) return;
+      if (!allFolders.some((f) => f.id === playlistId)) return;
+
+      const folderIds = new Set(collectDescendantFolderIds(allFolders, playlistId));
+      const tracksToDelete = allTracks.filter((t) => folderIds.has(t.playlistId));
+      const deletedTrackIds = new Set(tracksToDelete.map((t) => t.id));
+
+      for (const fid of folderIds) {
+        plStore.delete(fid);
+      }
+      for (const track of tracksToDelete) {
+        trackStore.delete(track.id);
+        blobStore.delete(track.id);
+      }
+      purgeMetaReferences(metaStore, deletedTrackIds, folderIds);
+
+      setResult({
+        deletedFolderIds: folderIds,
+        deletedTrackIds,
+      });
+    };
+
+    const plReq = plStore.getAll();
+    plReq.onsuccess = () => {
+      allFolders = plReq.result || [];
+      tryDelete();
+    };
+    const trReq = trackStore.getAll();
+    trReq.onsuccess = () => {
+      allTracks = trReq.result || [];
+      tryDelete();
+    };
+  });
 }
 
 // Keep alias for compatibility
@@ -678,17 +737,8 @@ export async function updateTrackMeta(trackId, patch) {
 }
 
 export async function deleteTrack(trackId) {
-  await runTx(['tracks', 'blobs'], 'readwrite', (tx) => {
-    tx.objectStore('tracks').delete(trackId);
-    tx.objectStore('blobs').delete(trackId);
-  });
-  const history = await getMeta('playHistory', []);
-  if (Array.isArray(history) && history.some((h) => h.trackId === trackId)) {
-    await setMeta(
-      'playHistory',
-      history.filter((h) => h.trackId !== trackId)
-    );
-  }
+  if (!trackId) return;
+  await deleteTracks([trackId]);
 }
 
 // --- Favorites & Playback History (up to 5 recent tracks) ---

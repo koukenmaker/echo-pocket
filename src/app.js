@@ -3155,6 +3155,7 @@ async function init() {
   await refreshLibrary(initialFolderId);
   armHistoryGuard(state.currentFolderId);
 
+  let restored = false;
   if (last?.trackId) {
     const savedTrack = await db.getTrack(last.trackId);
     if (savedTrack) {
@@ -3165,9 +3166,11 @@ async function init() {
           autoplay: false,
           startAt: last.position ?? null,
         });
+        restored = true;
       }
     }
-  } else if (state.allTracks.length > 0) {
+  }
+  if (!restored && state.allTracks.length > 0) {
     const first = state.allTracks[0];
     const folderKey = first.playlistId || db.ROOT_FOLDER_ID;
     const tracks = await db.listTracksByPlaylist(folderKey);
