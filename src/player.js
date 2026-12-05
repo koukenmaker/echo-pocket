@@ -38,6 +38,8 @@ export class AudioPlayerController extends EventTarget {
     this.fallbackTried = false;
     this.pendingSeekTime = null;
     this.lastPersistTs = 0;
+    this._loadToken = 0;
+    this._sourceTrackId = null;
 
     // A-B Repeat state
     this.ab = { a: null, b: null, active: false };
@@ -250,6 +252,8 @@ export class AudioPlayerController extends EventTarget {
   }
 
   stopAndClear() {
+    this._loadToken += 1;
+    this._sourceTrackId = null;
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
@@ -268,33 +272,59 @@ export class AudioPlayerController extends EventTarget {
     const idx = tracks.findIndex((t) => t.id === trackId);
     if (idx === -1) return false;
 
-    // Save previous track position before switching
-    if (this.currentTrack && this.currentTrack.id !== trackId) {
-      await this.persistCurrentPosition();
+    const token = ++this._loadToken;
+
+    // Snapshot previous track position synchronously only if its audio was actually loaded
+    let prevPersistPromise = null;
+    if (
+      this.currentTrack &&
+      this.currentTrack.id !== trackId &&
+      this._sourceTrackId === this.currentTrack.id
+    ) {
+      const prevTrack = this.currentTrack;
+      const prevPos = this.getCurrentTime();
+      const prevDur = this.getDuration();
+      const storedPos = prevDur > 5 && prevDur - prevPos < 1.5 ? 0 : prevPos;
+      if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === prevTrack.id) {
+        this.tracks[this.currentIndex] = { ...prevTrack, position: storedPos };
+      }
+      prevPersistPromise = db
+        .updateTrackMeta(prevTrack.id, { position: storedPos })
+        .catch(() => {});
     }
+
+    const nextTrack = tracks[idx];
+    const seekTime =
+      startAt !== null && Number.isFinite(startAt)
+        ? Math.max(0, startAt)
+        : Math.max(0, nextTrack.position || 0);
 
     this.playlist = playlist;
     this.tracks = tracks;
     this.currentIndex = idx;
-    this.currentTrack = tracks[idx];
+    this.currentTrack = nextTrack;
+    this.pendingSeekTime = seekTime;
     this.clearAB();
 
-    const seekTime =
-      startAt !== null && Number.isFinite(startAt)
-        ? Math.max(0, startAt)
-        : Math.max(0, this.currentTrack.position || 0);
+    if (prevPersistPromise) {
+      await prevPersistPromise;
+      if (token !== this._loadToken) return false;
+    }
 
-    await this._loadAudioSource(this.currentTrack, {
+    const loaded = await this._loadAudioSource(nextTrack, {
       forceBlobFallback: false,
       seekTime,
       autoplay,
+      loadToken: token,
     });
+    if (!loaded || token !== this._loadToken) return false;
 
     await db.saveLastPlayback({
       playlistId: playlist.id,
-      trackId: this.currentTrack.id,
+      trackId: nextTrack.id,
       position: seekTime,
     });
+    if (token !== this._loadToken) return false;
 
     this._updateMediaSessionMetadata();
     this._registerMediaSessionHandlers();
@@ -302,8 +332,11 @@ export class AudioPlayerController extends EventTarget {
     return true;
   }
 
-  async _loadAudioSource(track, { forceBlobFallback = false, seekTime = 0, autoplay = false }) {
-    this._revokeObjectUrl();
+  async _loadAudioSource(
+    track,
+    { forceBlobFallback = false, seekTime = 0, autoplay = false, loadToken = this._loadToken }
+  ) {
+    if (loadToken !== this._loadToken) return false;
     this.pendingSeekTime = seekTime;
     this.fallbackTried = forceBlobFallback;
 
@@ -317,34 +350,54 @@ export class AudioPlayerController extends EventTarget {
       this.usedSwUrl = true;
       const ext = getFileExtension(track.fileName) || '.mp3';
       const url = new URL(`./__offline_audio__/${encodeURIComponent(track.id)}${ext}`, window.location.href).href;
+      const oldObjectUrl = this.objectUrl;
+      this.objectUrl = null;
+      this._sourceTrackId = track.id;
       this.audio.src = url;
+      this.audio.load();
+      if (oldObjectUrl) {
+        URL.revokeObjectURL(oldObjectUrl);
+      }
     } else {
       this.usedSwUrl = false;
       const rec = await db.getAudioBlobRecord(track.id);
+      if (loadToken !== this._loadToken) return false;
       if (!rec || !rec.blob) {
         this._emit('error', { message: '音声データが見つかりませんでした。' });
-        return;
+        return false;
       }
       const typedBlob = rec.blob.type
         ? rec.blob
         : rec.blob.slice(0, rec.blob.size, rec.mimeType || track.mimeType || 'audio/mpeg');
-      this.objectUrl = URL.createObjectURL(typedBlob);
-      this.audio.src = this.objectUrl;
+      const nextUrl = URL.createObjectURL(typedBlob);
+      if (loadToken !== this._loadToken) {
+        URL.revokeObjectURL(nextUrl);
+        return false;
+      }
+      const oldObjectUrl = this.objectUrl;
+      this.objectUrl = nextUrl;
+      this._sourceTrackId = track.id;
+      this.audio.src = nextUrl;
+      this.audio.load();
+      if (oldObjectUrl && oldObjectUrl !== nextUrl) {
+        URL.revokeObjectURL(oldObjectUrl);
+      }
     }
 
-    this.audio.load();
     this._applyPlaybackRateToElement();
 
     if (autoplay) {
       try {
         await this.audio.play();
       } catch (err) {
+        if (loadToken !== this._loadToken) return false;
         // Autoplay may be blocked by browser policy until user gesture
         if (err?.name !== 'AbortError') {
           this._emit('state', this.getSnapshot());
         }
       }
     }
+    return loadToken === this._loadToken;
   }
 
   _revokeObjectUrl() {
@@ -466,13 +519,16 @@ export class AudioPlayerController extends EventTarget {
   }
 
   async _handleTrackEnded() {
+    const token = this._loadToken;
     // Reset finished track's resume position to 0
     if (this.currentTrack) {
-      this.currentTrack = { ...this.currentTrack, position: 0 };
-      if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === this.currentTrack.id) {
+      const finishedTrack = this.currentTrack;
+      this.currentTrack = { ...finishedTrack, position: 0 };
+      if (this.currentIndex >= 0 && this.tracks[this.currentIndex]?.id === finishedTrack.id) {
         this.tracks[this.currentIndex] = this.currentTrack;
       }
-      await db.updateTrackMeta(this.currentTrack.id, { position: 0 }).catch(() => {});
+      await db.updateTrackMeta(finishedTrack.id, { position: 0 }).catch(() => {});
+      if (token !== this._loadToken || !this.currentTrack) return;
     }
 
     // Sleep timer: "End of current track"
@@ -492,12 +548,14 @@ export class AudioPlayerController extends EventTarget {
 
     // Advance to next track if available
     const advanced = await this.nextTrack({ autoAdvance: true });
+    if (token !== this._loadToken) return;
     if (!advanced) {
       await db.saveLastPlayback({
         playlistId: this.playlist?.id,
         trackId: this.currentTrack?.id,
         position: 0,
       }).catch(() => {});
+      if (token !== this._loadToken) return;
       this._updateMediaSessionPlaybackState('paused');
       this._emit('state', this.getSnapshot());
     }

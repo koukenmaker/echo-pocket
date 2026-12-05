@@ -1,0 +1,182 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { installFakeIndexedDB } from './helpers/fake-idb.js';
+import { installFakeBrowserEnv } from './helpers/fake-browser.js';
+
+let fakeIdb = installFakeIndexedDB();
+let browser = installFakeBrowserEnv({ swControlled: false });
+
+const db = await import('../src/db.js');
+const { AudioPlayerController } = await import('../src/player.js');
+
+async function setupEnv({ swControlled = false } = {}) {
+  for (const conn of fakeIdb.openedConnections) {
+    conn.onclose?.();
+    conn.close();
+  }
+  fakeIdb = installFakeIndexedDB();
+  browser = installFakeBrowserEnv({ swControlled });
+
+  const folder = await db.createPlaylist('Test Book');
+  const tracks = [];
+  for (let i = 1; i <= 3; i += 1) {
+    tracks.push(
+      await db.addTrackWithBlob({
+        playlistId: folder.id,
+        title: `Track ${i}`,
+        fileName: `0${i}.mp3`,
+        mimeType: 'audio/mpeg',
+        blob: new Blob([`audio-data-${i}`], { type: 'audio/mpeg' }),
+        duration: 60,
+        order: i - 1,
+      })
+    );
+  }
+  const player = new AudioPlayerController();
+  return { folder, tracks, player };
+}
+
+test('Issue #4: overlapping loadTrack(A) then loadTrack(B) keeps B active without leaking ObjectURL or clobbering lastPlayback', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: false });
+  const [t1, t2] = tracks;
+
+  // Delay blob fetch for Track 1 so Track 2 completes first
+  let releaseT1Blob;
+  const origGetBlob = db.getAudioBlobRecord;
+  // Simulate slow Track 1 blob read by pausing its IDB transaction via a controlled promise:
+  // Wrap player._loadAudioSource isn't needed — instead intercept FakeIDB get on 'blobs' for t1 by delaying microtask via openDatabase?
+  // Simpler: wrap globalThis.indexedDB to delay t1 blob request completion.
+  const origTx = fakeIdb.openedConnections[0].transaction.bind(fakeIdb.openedConnections[0]);
+  fakeIdb.openedConnections[0].transaction = function (storeNames, mode) {
+    const tx = origTx(storeNames, mode);
+    const stores = Array.isArray(storeNames) ? storeNames : [storeNames];
+    if (mode === 'readonly' && stores.includes('blobs')) {
+      const origObjectStore = tx.objectStore.bind(tx);
+      tx.objectStore = (name) => {
+        const store = origObjectStore(name);
+        if (name === 'blobs') {
+          const origGet = store.get.bind(store);
+          store.get = (key) => {
+            const req = origGet(key);
+            if (key === t1.id) {
+              const origDrain = tx._drain.bind(tx);
+              tx._drain = () => {};
+              releaseT1Blob = () => {
+                tx._drain = origDrain;
+                origDrain();
+              };
+            }
+            return req;
+          };
+        }
+        return store;
+      };
+    }
+    return tx;
+  };
+
+  const p1 = player.loadTrack(folder, tracks, t1.id, { autoplay: false });
+  // Wait a tick so p1 reaches blob read
+  await new Promise((r) => setTimeout(r, 10));
+
+  const p2 = player.loadTrack(folder, tracks, t2.id, { autoplay: false });
+  await p2;
+
+  assert.equal(player.currentTrack.id, t2.id);
+  const t2Url = player.audio.src;
+  assert.ok(t2Url.startsWith('blob:mock/'));
+
+  // Now release the stale Track 1 blob fetch
+  assert.ok(releaseT1Blob, 'Expected Track 1 blob fetch to be pending');
+  releaseT1Blob();
+  await p1;
+
+  // Track 2 MUST remain active and Track 1 must NOT overwrite audio.src, currentTrack, or lastPlayback
+  assert.equal(player.currentTrack.id, t2.id, 'Stale loadTrack(A) must not overwrite currentTrack');
+  assert.equal(player.audio.src, t2Url, 'Stale loadTrack(A) must not overwrite audio.src');
+  assert.equal(browser.activeObjectUrls.size, 1, 'Only Track 2 ObjectURL should remain active (no leak)');
+  assert.equal(browser.activeObjectUrls.has(t2Url), true);
+  const last = await db.getLastPlayback();
+  assert.equal(last.trackId, t2.id, 'Stale loadTrack(A) must not overwrite meta.lastPlayback');
+  assert.ok(origGetBlob);
+});
+
+test('Issue #4: rapid double nextTrack advances two tracks without clobbering middle track position', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  await db.updateTrackMeta(tracks[1].id, { position: 25 });
+  tracks[1] = { ...tracks[1], position: 25 };
+
+  await player.loadTrack(folder, tracks, tracks[0].id, { autoplay: false });
+  player.audio.emitLoadedMetadata(60);
+  player.audio.currentTime = 42;
+  assert.equal(player.currentIndex, 0);
+
+  // Fire two nextTrack calls back-to-back without awaiting the first
+  const p1 = player.nextTrack();
+  const p2 = player.nextTrack();
+  await Promise.all([p1, p2]);
+
+  assert.equal(player.currentIndex, 2, 'Two rapid nextTrack taps must land on index 2');
+  assert.equal(player.currentTrack.id, tracks[2].id);
+  assert.equal((await db.getTrack(tracks[1].id)).position, 25, 'Skipped track position must stay intact');
+});
+
+test('Issue #4: stopAndClear cancels in-flight loadTrack and does not revoke active src before replacing it', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: false });
+  const [t1, t2] = tracks;
+
+  await player.loadTrack(folder, tracks, t1.id, { autoplay: false });
+  const t1Url = player.audio.src;
+
+  // Switch to Track 2 and check that t1Url was NOT revoked while still assigned to audio.src
+  browser.revokeAuditEvents.length = 0;
+  await player.loadTrack(folder, tracks, t2.id, { autoplay: false });
+  const revokedT1 = browser.revokeAuditEvents.find((e) => e.url === t1Url);
+  assert.ok(revokedT1, 'Old ObjectURL must be revoked after switching');
+  assert.equal(
+    revokedT1.wasStillAudioSrc,
+    false,
+    'Old ObjectURL must not be revoked while audio.src still points to it'
+  );
+
+  // Now start loading t1 with a delayed blob read, then call stopAndClear mid-flight
+  let releaseBlob;
+  const conn = fakeIdb.openedConnections[0];
+  const origTx = conn.transaction.bind(conn);
+  conn.transaction = function (storeNames, mode) {
+    const tx = origTx(storeNames, mode);
+    const stores = Array.isArray(storeNames) ? storeNames : [storeNames];
+    if (mode === 'readonly' && stores.includes('blobs')) {
+      const origStore = tx.objectStore.bind(tx);
+      tx.objectStore = (name) => {
+        const store = origStore(name);
+        if (name === 'blobs') {
+          const origGet = store.get.bind(store);
+          store.get = (key) => {
+            const req = origGet(key);
+            const origDrain = tx._drain.bind(tx);
+            tx._drain = () => {};
+            releaseBlob = () => {
+              tx._drain = origDrain;
+              origDrain();
+            };
+            return req;
+          };
+        }
+        return store;
+      };
+    }
+    return tx;
+  };
+
+  const loadPromise = player.loadTrack(folder, tracks, t1.id, { autoplay: true });
+  await new Promise((r) => setTimeout(r, 10));
+  player.stopAndClear();
+  assert.ok(releaseBlob);
+  releaseBlob();
+  await loadPromise;
+
+  assert.equal(player.currentTrack, null, 'stopAndClear must not be undone by in-flight loadTrack');
+  assert.equal(player.audio.src, '', 'audio.src must stay cleared');
+  assert.equal(browser.activeObjectUrls.size, 0, 'No leaked ObjectURLs after stopAndClear');
+});
