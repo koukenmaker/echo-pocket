@@ -699,13 +699,14 @@ function isAnyModalOpen() {
 
 /**
  * Bind iOS-native touch gestures in the Library view:
- * 1. Left-edge right swipe (startX <= 44px, with touchstart preventDefault inside the 0..18px
- *    left screen margin so iOS WebKit's system back gesture never collides with in-app back!)
+ * 1. Left-edge right swipe (startX <= 44px, with touchstart preventDefault inside the 0..24px
+ *    left screen margin so iOS WebKit's system back gesture never collides with in-app back
+ *    or reveals a blank white history snapshot!)
  * 2. Normal horizontal swipe (left / right) -> switch smoothly between Folders ⇄ Favorites ⇄ History
  * 3. Suppress ghost clicks after any horizontal drag so swiping over a track row never opens Player tab
  */
 function bindLibrarySwipes() {
-  const IOS_BEZEL_GUARD_PX = 18;
+  const IOS_BEZEL_GUARD_PX = 24;
   const LEFT_EDGE_PX = 44;
   let tracking = false;
   let startX = 0;
@@ -752,6 +753,22 @@ function bindLibrarySwipes() {
   document.addEventListener(
     'touchstart',
     (e) => {
+      const target = e.target;
+
+      // Always cancel iOS Safari/PWA's UIScreenEdgePanGestureRecognizer in the 0..24px left
+      // bezel margin on mobile (even at root folder / Player / Settings where there is no back
+      // screen!) so iOS never slides in a blank white history-guard snapshot.
+      if (
+        !desktopMedia.matches &&
+        e.touches.length === 1 &&
+        e.touches[0].clientX <= IOS_BEZEL_GUARD_PX &&
+        !target?.closest?.(
+          'input, textarea, select, #scrubberWrap, .tab-bar, .mini-player, .app-header, .library-mode-bar, .crumb-btn'
+        )
+      ) {
+        e.preventDefault();
+      }
+
       if (
         state.activeTab !== 'library' ||
         e.touches.length !== 1 ||
@@ -761,7 +778,6 @@ function bindLibrarySwipes() {
         tracking = false;
         return;
       }
-      const target = e.target;
       if (
         target?.closest?.(
           '#viewPlayer, #viewSettings, input, textarea, select, .tab-bar, .mini-player, .app-header, .library-mode-bar'
@@ -781,20 +797,6 @@ function bindLibrarySwipes() {
       isLeftEdge = startX <= LEFT_EDGE_PX;
       lock = null;
       activePane = getActiveLibraryPane();
-
-      // Cancel iOS Safari/PWA's UIScreenEdgePanGestureRecognizer in the 0..18px dead left
-      // margin only when right-swipe back/switch is active so root-folder left taps/scroll work!
-      const canRightSwipe =
-        (state.libraryMode === 'folders' && Boolean(state.currentFolderId)) ||
-        LIBRARY_MODES.indexOf(state.libraryMode) > 0;
-      if (
-        !desktopMedia.matches &&
-        canRightSwipe &&
-        startX <= IOS_BEZEL_GUARD_PX &&
-        !target?.closest?.('.crumb-btn')
-      ) {
-        e.preventDefault();
-      }
     },
     { passive: false }
   );
@@ -856,6 +858,8 @@ function bindLibrarySwipes() {
           activePane.style.transition = 'none';
           activePane.style.transform = `translateX(${shift}px)`;
         }
+      } else if (isLeftEdge && dx > 0) {
+        e.preventDefault();
       }
     },
     { passive: false }

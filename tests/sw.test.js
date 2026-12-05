@@ -153,7 +153,7 @@ function loadServiceWorker({ initialCacheEntries = {}, fetchImpl } = {}) {
 test('Issue #9: offline non-navigation cache miss returns 503 instead of index.html, and empty cache never resolves undefined', async () => {
   const sw = loadServiceWorker({
     initialCacheEntries: {
-      'echo-pocket-shell-v11': {
+      'echo-pocket-shell-v12': {
         './index.html': new Response('<html>shell</html>', {
           status: 200,
           headers: { 'Content-Type': 'text/html' },
@@ -181,7 +181,7 @@ test('Issue #9: offline non-navigation cache miss returns 503 instead of index.h
 test('Issue #9: offline match prefers exact query version over stale ?v=10, and 5xx falls back to cached shell', async () => {
   const sw = loadServiceWorker({
     initialCacheEntries: {
-      'echo-pocket-shell-v11': {
+      'echo-pocket-shell-v12': {
         'https://koukenmaker.github.io/echo-pocket/src/app.js?v=10': new Response('v10-old', {
           status: 200,
         }),
@@ -224,14 +224,14 @@ test('Issue #9: SW rejects non-GET/HEAD on offline audio, sanitizes bad mimeType
   assert.equal(sw.cachesStore.size, 0, 'SW must not recreate cache after EP_PREPARE_UNINSTALL');
 });
 
-test('Issue #36: index.html and sw.js are synced on cache version v11, and uninstall closes SW DB before acking and blocks offline audio reopen', async () => {
+test('Issue #36: index.html and sw.js are synced on current cache version, and uninstall closes SW DB before acking and blocks offline audio reopen', async () => {
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const swCode = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
-  assert.match(html, /styles\/main\.css\?v=11/, 'index.html must reference styles/main.css?v=11');
-  assert.match(html, /src\/app\.js\?v=11/, 'index.html must reference src/app.js?v=11');
-  assert.match(swCode, /const APP_CACHE = 'echo-pocket-shell-v11'/, 'sw.js must bump APP_CACHE to v11');
-  assert.match(swCode, /'\.\/styles\/main\.css\?v=11'/, 'sw.js SHELL_ASSETS must use v11 CSS');
-  assert.match(swCode, /'\.\/src\/app\.js\?v=11'/, 'sw.js SHELL_ASSETS must use v11 app.js');
+  assert.match(html, /styles\/main\.css\?v=12/, 'index.html must reference styles/main.css?v=12');
+  assert.match(html, /src\/app\.js\?v=12/, 'index.html must reference src/app.js?v=12');
+  assert.match(swCode, /const APP_CACHE = 'echo-pocket-shell-v12'/, 'sw.js must bump APP_CACHE to v12');
+  assert.match(swCode, /'\.\/styles\/main\.css\?v=12'/, 'sw.js SHELL_ASSETS must use v12 CSS');
+  assert.match(swCode, /'\.\/src\/app\.js\?v=12'/, 'sw.js SHELL_ASSETS must use v12 app.js');
 
   const sw = loadServiceWorker();
   // Trigger SW DB open via an offline audio request first
