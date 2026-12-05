@@ -180,3 +180,127 @@ test('Issue #4: stopAndClear cancels in-flight loadTrack and does not revoke act
   assert.equal(player.audio.src, '', 'audio.src must stay cleared');
   assert.equal(browser.activeObjectUrls.size, 0, 'No leaked ObjectURLs after stopAndClear');
 });
+
+test('Issue #5: SW error fallback preserves pendingSeekTime instead of resetting to 0', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  const [t1] = tracks;
+
+  await player.loadTrack(folder, tracks, t1.id, { autoplay: false, startAt: 42.5 });
+  assert.equal(player.usedSwUrl, true);
+  assert.equal(player.pendingSeekTime, 42.5);
+
+  // Trigger SW audio error while audio.currentTime is still 0 (finite!)
+  player.audio.emitError();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(player.usedSwUrl, false, 'Should fall back to direct Blob URL');
+  assert.equal(
+    player.pendingSeekTime,
+    42.5,
+    'Fallback must preserve pendingSeekTime 42.5 instead of resetting to 0'
+  );
+  assert.equal(player.getCurrentTime(), 42.5);
+});
+
+test('Issue #5: switching tracks does not write Track A time onto Track B, and pendingSeekTime survives readyState=1 before loadedmetadata', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: false });
+  const [t1, t2] = tracks;
+  await db.updateTrackMeta(t2.id, { position: 35 });
+  tracks[1] = { ...t2, position: 35 };
+
+  await player.loadTrack(folder, tracks, t1.id, { autoplay: false, startAt: 18 });
+  player.audio.emitLoadedMetadata(60);
+  player.audio.currentTime = 18;
+
+  // Delay Track 2 blob load so audio element still holds Track 1 (readyState=1, currentTime=18)
+  let releaseT2Blob;
+  const conn = fakeIdb.openedConnections[0];
+  const origTx = conn.transaction.bind(conn);
+  conn.transaction = function (storeNames, mode) {
+    const tx = origTx(storeNames, mode);
+    const stores = Array.isArray(storeNames) ? storeNames : [storeNames];
+    if (mode === 'readonly' && stores.includes('blobs')) {
+      const origStore = tx.objectStore.bind(tx);
+      tx.objectStore = (name) => {
+        const store = origStore(name);
+        if (name === 'blobs') {
+          const origGet = store.get.bind(store);
+          store.get = (key) => {
+            const req = origGet(key);
+            if (key === t2.id) {
+              const origDrain = tx._drain.bind(tx);
+              tx._drain = () => {};
+              releaseT2Blob = () => {
+                tx._drain = origDrain;
+                origDrain();
+              };
+            }
+            return req;
+          };
+        }
+        return store;
+      };
+    }
+    return tx;
+  };
+
+  const p2 = player.loadTrack(folder, tracks, t2.id, { autoplay: false });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // While Track 2 is still fetching its blob, simulate timeupdate/visibility persist from Track 1
+  await player.persistCurrentPosition();
+  assert.equal(
+    (await db.getTrack(t2.id)).position,
+    35,
+    'Mid-switch persistCurrentPosition must NOT overwrite Track 2 saved position with Track 1 time'
+  );
+
+  releaseT2Blob();
+  await p2;
+
+  // Simulate readyState becoming 1 just before loadedmetadata runs
+  player.audio.readyState = 1;
+  player.audio.currentTime = 0;
+  assert.equal(
+    player.getCurrentTime(),
+    35,
+    'getCurrentTime must still return pendingSeekTime until loadedmetadata actually applies seek'
+  );
+});
+
+test('Issue #5: stopAndClear clears MediaMetadata, sleep timer, suppresses pause playbackState overwrite and spurious error', async () => {
+  const { folder, tracks, player } = await setupEnv({ swControlled: true });
+  const [t1] = tracks;
+
+  await player.loadTrack(folder, tracks, t1.id, { autoplay: true });
+  player.audio.emitLoadedMetadata(60);
+  player.setSleepTimer('15');
+  assert.equal(player.sleep.mode, 'timed');
+  assert.ok(browser.mediaSession.metadata);
+
+  const errors = [];
+  player.addEventListener('error', (e) => errors.push(e.detail));
+
+  await db.deleteTrack(t1.id);
+  player.stopAndClear();
+  // Let async 'pause' microtask flush
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Emit error after stopAndClear (e.g. empty src load)
+  player.audio.emitError();
+
+  assert.equal(browser.mediaSession.metadata, null, 'MediaMetadata must be cleared on stopAndClear');
+  assert.equal(
+    browser.mediaSession.playbackState,
+    'none',
+    'Async pause event must not overwrite playbackState back to paused'
+  );
+  assert.equal(player.sleep.mode, 'off', 'Sleep timer must be cancelled on stopAndClear');
+  assert.equal(errors.length, 0, 'Error event after stopAndClear must not emit spurious error toast');
+  assert.equal(
+    await db.getLastPlayback(),
+    null,
+    'Async pause event from stopAndClear must not resurrect deleted track in lastPlayback'
+  );
+});
+
