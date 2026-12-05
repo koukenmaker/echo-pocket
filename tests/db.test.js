@@ -412,5 +412,37 @@ test('Issue #9: clearAllDataAndCaches signals SW, unregisters SW before deleting
   );
 });
 
+test('Issue #11: concurrent saveSettings, recordPlayHistory, and ensureFolderPath remain atomic without lost updates or duplicate folders', async () => {
+  await resetDbForTest();
+
+  // 1. Concurrent saveSettings must preserve both keys (no lost update)
+  await Promise.all([
+    db.saveSettings({ playbackRate: 1.3 }),
+    db.saveSettings({ repeatMode: 'all' }),
+    db.saveSettings({ theme: 'dark' }),
+  ]);
+  const settings = await db.getSettings();
+  assert.equal(settings.playbackRate, 1.3, 'playbackRate must not be clobbered');
+  assert.equal(settings.repeatMode, 'all', 'repeatMode must not be clobbered');
+  assert.equal(settings.theme, 'dark', 'theme must not be clobbered');
+
+  // 2. Concurrent recordPlayHistory must keep both tracks
+  await Promise.all([db.recordPlayHistory('trk_a'), db.recordPlayHistory('trk_b')]);
+  const rawHist = await db.getMeta('playHistory', []);
+  const ids = rawHist.map((h) => h.trackId).sort();
+  assert.deepEqual(ids, ['trk_a', 'trk_b'], 'Concurrent recordPlayHistory must not drop earlier track');
+
+  // 3. Concurrent ensureFolderPath with shared parent must not duplicate parent folder
+  const [leaf1, leaf2] = await Promise.all([
+    db.ensureFolderPath(['TOEIC', 'Unit 1']),
+    db.ensureFolderPath(['TOEIC', 'Unit 2']),
+  ]);
+  const allFolders = await db.listPlaylists();
+  const toeicFolders = allFolders.filter((f) => f.name === 'TOEIC' && f.parentId === null);
+  assert.equal(toeicFolders.length, 1, `Expected 1 TOEIC parent folder, got ${toeicFolders.length}`);
+  assert.equal(leaf1.parentId, toeicFolders[0].id);
+  assert.equal(leaf2.parentId, toeicFolders[0].id);
+});
+
 
 

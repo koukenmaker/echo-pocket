@@ -214,10 +214,16 @@ export async function getSettings() {
 }
 
 export async function saveSettings(partial) {
-  const current = await getSettings();
-  const merged = { ...current, ...partial };
-  await setMeta('settings', merged);
-  return merged;
+  return runTx('meta', 'readwrite', (tx, setResult) => {
+    const store = tx.objectStore('meta');
+    const req = store.get('settings');
+    req.onsuccess = () => {
+      const current = { ...DEFAULT_SETTINGS, ...(req.result?.value || {}) };
+      const merged = { ...current, ...partial };
+      store.put({ key: 'settings', value: merged });
+      setResult(merged);
+    };
+  });
 }
 
 export async function getLastPlayback() {
@@ -297,25 +303,52 @@ export async function renamePlaylist(playlistId, newName) {
  * Find or create a nested folder path (e.g. ['英語のハノン', 'Unit 1']) under `baseParentId`.
  */
 export async function ensureFolderPath(segments, baseParentId = null) {
-  let parentId = !baseParentId || baseParentId === ROOT_FOLDER_ID ? null : baseParentId;
-  let currentFolder = null;
-  let allFolders = await listPlaylists();
-
-  for (const rawSeg of segments) {
+  const normalizedBase = !baseParentId || baseParentId === ROOT_FOLDER_ID ? null : baseParentId;
+  const normalizedSegments = [];
+  for (const rawSeg of segments || []) {
     const seg = String(rawSeg || '').trim().normalize('NFC');
-    if (!seg) continue;
-    let match = allFolders.find(
-      (f) => (f.parentId ?? null) === parentId && String(f.name || '').normalize('NFC') === seg
-    );
-    if (!match) {
-      match = await createPlaylist(seg, parentId);
-      allFolders.push(match);
-    }
-    currentFolder = match;
-    parentId = match.id;
+    if (seg) normalizedSegments.push(seg);
   }
+  if (normalizedSegments.length === 0) return null;
 
-  return currentFolder;
+  return runTx('playlists', 'readwrite', (tx, setResult, fail) => {
+    setResult(null);
+    const store = tx.objectStore('playlists');
+    const allReq = store.getAll();
+    allReq.onsuccess = () => {
+      const allFolders = (allReq.result || []).map((p) => ({
+        ...p,
+        parentId: p.parentId ?? null,
+      }));
+      if (normalizedBase !== null && !allFolders.some((f) => f.id === normalizedBase)) {
+        fail(new Error('親フォルダが見つかりませんでした。'));
+        return;
+      }
+
+      let parentId = normalizedBase;
+      let currentFolder = null;
+      for (const seg of normalizedSegments) {
+        let match = allFolders.find(
+          (f) => (f.parentId ?? null) === parentId && String(f.name || '').normalize('NFC') === seg
+        );
+        if (!match) {
+          const now = Date.now();
+          match = {
+            id: generateId('pl'),
+            name: seg,
+            parentId,
+            createdAt: now,
+            updatedAt: now,
+          };
+          store.put(match);
+          allFolders.push(match);
+        }
+        currentFolder = match;
+        parentId = match.id;
+      }
+      setResult(currentFolder);
+    };
+  });
 }
 
 /**
@@ -842,10 +875,16 @@ export async function listFavoriteTracks() {
 
 export async function recordPlayHistory(trackId, limit = MAX_HISTORY_ITEMS) {
   if (!trackId) return [];
-  const current = await getMeta('playHistory', []);
-  const next = pushHistoryEntry(current, trackId, Date.now(), limit);
-  await setMeta('playHistory', next);
-  return next;
+  return runTx('meta', 'readwrite', (tx, setResult) => {
+    const store = tx.objectStore('meta');
+    const req = store.get('playHistory');
+    req.onsuccess = () => {
+      const current = Array.isArray(req.result?.value) ? req.result.value : [];
+      const next = pushHistoryEntry(current, trackId, Date.now(), limit);
+      store.put({ key: 'playHistory', value: next });
+      setResult(next);
+    };
+  });
 }
 
 export async function listPlayHistory(limit = MAX_HISTORY_ITEMS) {

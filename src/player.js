@@ -28,6 +28,10 @@ export class AudioPlayerController extends EventTarget {
     }
 
     this.settings = { ...db.DEFAULT_SETTINGS };
+    this._settingVersions = Object.create(null);
+    this._pendingSettingCounts = Object.create(null);
+    this._applyEpoch = 0;
+    this._settingsSaveChain = Promise.resolve();
     this.playlist = null;
     this.tracks = [];
     this.currentIndex = -1;
@@ -215,7 +219,11 @@ export class AudioPlayerController extends EventTarget {
   // --- Settings ---
 
   applySettings(settings) {
+    this._applyEpoch += 1;
     this.settings = { ...db.DEFAULT_SETTINGS, ...settings };
+    for (const key of Object.keys(this.settings)) {
+      this._settingVersions[key] = (this._settingVersions[key] || 0) + 1;
+    }
     this._applyPlaybackRateToElement();
     this._registerMediaSessionHandlers();
     this._updateMediaSessionPosition();
@@ -228,28 +236,99 @@ export class AudioPlayerController extends EventTarget {
     this.audio.playbackRate = rate;
   }
 
+  async _commitSettingPatch(patch, afterApply) {
+    const epoch = this._applyEpoch;
+    const keys = Object.keys(patch);
+    const tokens = Object.create(null);
+    const prev = Object.create(null);
+
+    for (const key of keys) {
+      prev[key] = this.settings[key];
+      const nextVer = (this._settingVersions[key] || 0) + 1;
+      this._settingVersions[key] = nextVer;
+      this._pendingSettingCounts[key] = (this._pendingSettingCounts[key] || 0) + 1;
+      tokens[key] = nextVer;
+    }
+
+    this.settings = { ...this.settings, ...patch };
+    afterApply?.();
+    this._emit('settings', { settings: this.settings });
+
+    try {
+      const savePromise = this._settingsSaveChain
+        .catch(() => {})
+        .then(() => {
+          if (epoch !== this._applyEpoch) return null;
+          const activePatch = {};
+          for (const key of keys) {
+            if (this._settingVersions[key] === tokens[key]) {
+              activePatch[key] = patch[key];
+            }
+          }
+          if (Object.keys(activePatch).length === 0) return null;
+          return db.saveSettings(activePatch);
+        });
+      this._settingsSaveChain = savePromise.catch(() => {});
+
+      const saved = await savePromise;
+      if (!saved || epoch !== this._applyEpoch) return;
+      const merged = { ...saved };
+      for (const key of Object.keys(this._settingVersions)) {
+        if (tokens[key] !== undefined) {
+          if (this._settingVersions[key] !== tokens[key]) {
+            merged[key] = this.settings[key];
+          }
+        } else if ((this._pendingSettingCounts[key] || 0) > 0) {
+          merged[key] = this.settings[key];
+        }
+      }
+      this.settings = merged;
+    } catch (err) {
+      if (epoch === this._applyEpoch) {
+        let reverted = false;
+        const rolledBack = { ...this.settings };
+        for (const key of keys) {
+          if (this._settingVersions[key] === tokens[key]) {
+            rolledBack[key] = prev[key];
+            reverted = true;
+          }
+        }
+        if (reverted) {
+          this.settings = rolledBack;
+          afterApply?.();
+          this._emit('settings', { settings: this.settings });
+        }
+      }
+      throw err;
+    } finally {
+      for (const key of keys) {
+        this._pendingSettingCounts[key] = Math.max(0, (this._pendingSettingCounts[key] || 1) - 1);
+      }
+    }
+  }
+
   async setPlaybackRate(rate) {
     const rounded = Math.round(clamp(Number(rate) || 1.0, 0.5, 2.0) * 100) / 100;
-    this.settings = await db.saveSettings({ playbackRate: rounded });
-    this._applyPlaybackRateToElement();
-    this._updateMediaSessionPosition();
-    this._emit('settings', { settings: this.settings });
+    await this._commitSettingPatch({ playbackRate: rounded }, () => {
+      this._applyPlaybackRateToElement();
+      this._updateMediaSessionPosition();
+    });
     return rounded;
   }
 
   async setSkipSeconds(seconds) {
     const valid = clamp(Math.round(Number(seconds) || 5), 1, 60);
-    this.settings = await db.saveSettings({ skipSeconds: valid });
-    this._registerMediaSessionHandlers();
-    this._emit('settings', { settings: this.settings });
+    await this._commitSettingPatch({ skipSeconds: valid }, () => {
+      this._registerMediaSessionHandlers();
+    });
     return valid;
   }
 
   async setLockScreenMode(mode) {
     const valid = mode === 'track' ? 'track' : 'skip';
-    this.settings = await db.saveSettings({ lockScreenMode: valid });
-    this._registerMediaSessionHandlers();
-    this._emit('settings', { settings: this.settings });
+    await this._commitSettingPatch({ lockScreenMode: valid }, () => {
+      this._registerMediaSessionHandlers();
+    });
     return valid;
   }
 
@@ -257,8 +336,7 @@ export class AudioPlayerController extends EventTarget {
     const order = ['sequential', 'all', 'one'];
     const idx = order.indexOf(this.settings.repeatMode);
     const next = order[(idx + 1) % order.length];
-    this.settings = await db.saveSettings({ repeatMode: next });
-    this._emit('settings', { settings: this.settings });
+    await this._commitSettingPatch({ repeatMode: next });
     return next;
   }
 
