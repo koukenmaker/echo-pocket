@@ -7,7 +7,7 @@
  *    responses so iOS AVFoundation seeking, 5-second skip, and duration work reliably.
  */
 
-const APP_CACHE = 'echo-pocket-shell-v6';
+const APP_CACHE = 'echo-pocket-shell-v7';
 const DB_NAME = 'echo-pocket-db';
 const DB_VERSION = 1;
 
@@ -15,14 +15,14 @@ const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
-  './styles/main.css',
+  './styles/main.css?v=7',
   './src/utils.js',
   './src/range.js',
   './src/zip.js',
   './src/db.js',
   './src/demo-audio.js',
   './src/player.js',
-  './src/app.js',
+  './src/app.js?v=7',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -32,7 +32,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(APP_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) =>
+        cache.addAll(SHELL_ASSETS.map((url) => new Request(url, { cache: 'reload' })))
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -92,13 +94,21 @@ function openSwDb() {
 }
 
 async function readAudioRecord(trackId) {
-  const db = await openSwDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('blobs', 'readonly');
-    const req = tx.objectStore('blobs').get(trackId);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
+  const attempt = async () => {
+    const db = await openSwDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('blobs', 'readonly');
+      const req = tx.objectStore('blobs').get(trackId);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  };
+  try {
+    return await attempt();
+  } catch {
+    swDbPromise = null;
+    return attempt();
+  }
 }
 
 function extractTrackId(pathname) {
@@ -246,14 +256,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell: network-first so updates arrive immediately when online,
+  // App shell: network-first with HTTP cache revalidation (cache: 'no-cache')
+  // so GitHub Pages' 10-minute max-age never serves mismatched HTML + JS on iPhone,
   // with instant offline cache fallback when offline or in airplane mode
+  const networkReq = new Request(event.request.url, {
+    cache: 'no-cache',
+    credentials: 'same-origin',
+  });
   event.respondWith(
-    fetch(event.request)
+    fetch(networkReq)
       .then((resp) => {
         if (resp && resp.ok && resp.type === 'basic') {
           const copy = resp.clone();
-          caches.open(APP_CACHE).then((cache) => cache.put(event.request, copy));
+          caches.open(APP_CACHE).then((cache) => cache.put(event.request.url, copy));
         }
         return resp;
       })

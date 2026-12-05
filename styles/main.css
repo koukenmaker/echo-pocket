@@ -2423,11 +2423,11 @@ input:focus-visible {
   border-color: transparent;
 }
 
-/* Toast Notification (top-anchored pill so it never obscures player controls) */
+/* Toast Notification (top-anchored pill below brand header) */
 .toast {
   position: fixed;
   left: 50%;
-  top: calc(var(--safe-top) + 14px);
+  top: calc(var(--safe-top) + 44px);
   transform: translateX(-50%) translateY(-14px);
   max-width: calc(100vw - 28px);
   background: var(--ink-primary);

@@ -70,8 +70,30 @@ export function openDatabase() {
   return dbPromise;
 }
 
+function isStaleDbError(err) {
+  const name = err?.name || '';
+  const msg = String(err?.message || '');
+  return (
+    name === 'InvalidStateError' ||
+    name === 'UnknownError' ||
+    /closing|closed|connection|lost|terminated/i.test(msg)
+  );
+}
+
+async function withDbRetry(operation) {
+  try {
+    const db = await openDatabase();
+    return await operation(db);
+  } catch (err) {
+    if (!isStaleDbError(err)) throw err;
+    dbPromise = null;
+    const freshDb = await openDatabase();
+    return operation(freshDb);
+  }
+}
+
 function runTx(storeNames, mode, executor) {
-  return openDatabase().then(
+  return withDbRetry(
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(storeNames, mode);
@@ -119,9 +141,10 @@ function reqToPromise(req) {
 // --- Settings & Meta ---
 
 export async function getMeta(key, fallback = null) {
-  const db = await openDatabase();
-  const tx = db.transaction('meta', 'readonly');
-  const rec = await reqToPromise(tx.objectStore('meta').get(key));
+  const rec = await withDbRetry((db) => {
+    const tx = db.transaction('meta', 'readonly');
+    return reqToPromise(tx.objectStore('meta').get(key));
+  });
   return rec ? rec.value : fallback;
 }
 
@@ -157,9 +180,10 @@ export async function saveLastPlayback(state) {
 // --- Hierarchical Folders (Playlists) ---
 
 export async function listPlaylists() {
-  const db = await openDatabase();
-  const tx = db.transaction('playlists', 'readonly');
-  const all = await reqToPromise(tx.objectStore('playlists').getAll());
+  const all = await withDbRetry((db) => {
+    const tx = db.transaction('playlists', 'readonly');
+    return reqToPromise(tx.objectStore('playlists').getAll());
+  });
   return all
     .map((p) => ({ ...p, parentId: p.parentId ?? null }))
     .sort((a, b) => compareNatural(a.name, b.name));
@@ -464,17 +488,19 @@ export const deletePlaylist = deletePlaylistRecursive;
 // --- Tracks & Audio Blobs ---
 
 export async function listAllTracks() {
-  const db = await openDatabase();
-  const tx = db.transaction('tracks', 'readonly');
-  return reqToPromise(tx.objectStore('tracks').getAll());
+  return withDbRetry((db) => {
+    const tx = db.transaction('tracks', 'readonly');
+    return reqToPromise(tx.objectStore('tracks').getAll());
+  });
 }
 
 export async function listTracksByPlaylist(playlistId) {
   const key = playlistId || ROOT_FOLDER_ID;
-  const db = await openDatabase();
-  const tx = db.transaction('tracks', 'readonly');
-  const index = tx.objectStore('tracks').index('playlistId');
-  const tracks = await reqToPromise(index.getAll(key));
+  const tracks = await withDbRetry((db) => {
+    const tx = db.transaction('tracks', 'readonly');
+    const index = tx.objectStore('tracks').index('playlistId');
+    return reqToPromise(index.getAll(key));
+  });
   return tracks.sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
     return compareNatural(a.title, b.title);
@@ -517,15 +543,17 @@ export async function listTracksRecursive(folderId) {
 }
 
 export async function getTrack(trackId) {
-  const db = await openDatabase();
-  const tx = db.transaction('tracks', 'readonly');
-  return reqToPromise(tx.objectStore('tracks').get(trackId));
+  return withDbRetry((db) => {
+    const tx = db.transaction('tracks', 'readonly');
+    return reqToPromise(tx.objectStore('tracks').get(trackId));
+  });
 }
 
 export async function getAudioBlobRecord(trackId) {
-  const db = await openDatabase();
-  const tx = db.transaction('blobs', 'readonly');
-  return reqToPromise(tx.objectStore('blobs').get(trackId));
+  return withDbRetry((db) => {
+    const tx = db.transaction('blobs', 'readonly');
+    return reqToPromise(tx.objectStore('blobs').get(trackId));
+  });
 }
 
 /**

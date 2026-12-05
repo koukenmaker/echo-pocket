@@ -2490,10 +2490,15 @@ function bindEvents() {
     e.preventDefault();
     const name = els.moveNewFolderInput.value.trim();
     if (!name || !state.moveContext) return;
-    els.uninstallDoneBox.hidden = true;
-    const newFolder = await db.createPlaylist(name, null);
-    state.allFolders = await db.listPlaylists();
-    await executeMove(newFolder.id);
+    try {
+      els.uninstallDoneBox.hidden = true;
+      const newFolder = await db.createPlaylist(name, null);
+      state.allFolders = await db.listPlaylists();
+      await executeMove(newFolder.id);
+    } catch (err) {
+      console.error('Move-to-new-folder failed:', err);
+      showToast(`フォルダ作成エラー：${err?.message || 'もう一度お試しください'}`, 4000);
+    }
   });
 
   els.playlistForm.addEventListener('submit', async (e) => {
@@ -2501,31 +2506,36 @@ function bindEvents() {
     const name = els.playlistNameInput.value.trim();
     if (!name) return;
 
-    if (state.modalMode === 'rename' && state.modalTargetFolderId) {
-      await db.renamePlaylist(state.modalTargetFolderId, name);
-      closeAllSheets();
-      await refreshLibrary(state.currentFolderId);
-      if (player.playlist?.id === state.modalTargetFolderId) {
-        player.playlist = getFolderPlaylistObject(state.modalTargetFolderId);
+    try {
+      if (state.modalMode === 'rename' && state.modalTargetFolderId) {
+        await db.renamePlaylist(state.modalTargetFolderId, name);
+        closeAllSheets();
+        await refreshLibrary(state.currentFolderId);
+        if (player.playlist?.id === state.modalTargetFolderId) {
+          player.playlist = getFolderPlaylistObject(state.modalTargetFolderId);
+        }
+        renderPlayerFull();
+        showToast('フォルダ名を変更しました');
+      } else if (state.modalMode === 'rename-track' && state.modalTargetTrackId) {
+        const updated = await db.renameTrack(state.modalTargetTrackId, name);
+        closeAllSheets();
+        if (updated && player.currentTrack?.id === updated.id) {
+          player.currentTrack = { ...player.currentTrack, title: updated.title };
+        }
+        await refreshLibrary(state.currentFolderId);
+        renderPlayerFull();
+        showToast('トラック名を変更しました');
+      } else {
+        els.uninstallDoneBox.hidden = true;
+        const folder = await db.createPlaylist(name, state.currentFolderId);
+        closeAllSheets();
+        // Open the newly created folder right away so user can upload directly into it!
+        await navigateToFolder(folder.id, { slideFrom: 'right' });
+        showToast(`「${folder.name}」を作成して開きました`);
       }
-      renderPlayerFull();
-      showToast('フォルダ名を変更しました');
-    } else if (state.modalMode === 'rename-track' && state.modalTargetTrackId) {
-      const updated = await db.renameTrack(state.modalTargetTrackId, name);
-      closeAllSheets();
-      if (updated && player.currentTrack?.id === updated.id) {
-        player.currentTrack = { ...player.currentTrack, title: updated.title };
-      }
-      await refreshLibrary(state.currentFolderId);
-      renderPlayerFull();
-      showToast('トラック名を変更しました');
-    } else {
-      els.uninstallDoneBox.hidden = true;
-      const folder = await db.createPlaylist(name, state.currentFolderId);
-      closeAllSheets();
-      // Open the newly created folder right away so user can upload directly into it!
-      await navigateToFolder(folder.id, { slideFrom: 'right' });
-      showToast(`「${folder.name}」を作成して開きました`);
+    } catch (err) {
+      console.error('Folder/track save failed:', err);
+      showToast(`保存エラー：${err?.message || 'もう一度お試しください'}`, 4000);
     }
   });
 
@@ -2714,7 +2724,15 @@ function bindEvents() {
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   try {
-    await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    const reg = await navigator.serviceWorker.register('./sw.js', {
+      scope: './',
+      updateViaCache: 'none',
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        reg.update().catch(() => {});
+      }
+    });
   } catch (err) {
     console.warn('ServiceWorker registration failed:', err);
   }
@@ -2778,5 +2796,5 @@ async function init() {
 
 init().catch((err) => {
   console.error('Initialization failed:', err);
-  showToast('アプリの初期化中にエラーが発生しました', 4000);
+  showToast(`アプリの初期化中にエラーが発生しました（${err?.message || '再読み込みしてください'}）`, 5000);
 });
