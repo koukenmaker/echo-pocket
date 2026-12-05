@@ -304,3 +304,87 @@ test('Issue #5: stopAndClear clears MediaMetadata, sleep timer, suppresses pause
   );
 });
 
+test('Issue #6: syncFromLibrary follows moved playing track without stopping playback and keeps nested:/__favorites__ queues synced', async () => {
+  const { folder: fA, tracks: aTracks, player } = await setupEnv({ swControlled: true });
+  const fSub = await db.createPlaylist('Sub 1', fA.id);
+  const fB = await db.createPlaylist('Folder B');
+  const subTrack = await db.addTrackWithBlob({
+    playlistId: fSub.id,
+    title: 'Sub Track',
+    fileName: 'sub.mp3',
+    mimeType: 'audio/mpeg',
+    blob: new Blob(['sub'], { type: 'audio/mpeg' }),
+    duration: 30,
+    order: 0,
+  });
+
+  // 1. Play Track 1 in Folder A, then move Track 1 to Folder B
+  await player.loadTrack(fA, aTracks, aTracks[0].id, { autoplay: true });
+  assert.equal(player.currentTrack.id, aTracks[0].id);
+  await db.moveTracks([aTracks[0].id], fB.id);
+
+  assert.equal(typeof player.syncFromLibrary, 'function', 'player.syncFromLibrary must exist');
+  let [allFolders, allTracks, favorites] = await Promise.all([
+    db.listPlaylists(),
+    db.listAllTracks(),
+    db.listFavoriteTracks(),
+  ]);
+  player.syncFromLibrary({ allFolders, allTracks, favorites });
+
+  assert.equal(player.currentTrack?.id, aTracks[0].id, 'Moving playing track must NOT stop playback');
+  assert.equal(player.playlist?.id, fB.id, 'Player playlist must follow moved track to Folder B');
+  assert.equal(player.playlist?.name, 'Folder B');
+  assert.equal(player.audio.paused, false);
+
+  // 2. Play nested:fA ("すべて再生"), move fB under fA, delete aTracks[2], rename fA
+  const nestedTracks = await db.listTracksRecursive(fA.id);
+  await player.loadTrack(
+    { id: `nested:${fA.id}`, name: `${fA.name}（配下すべて）` },
+    nestedTracks,
+    subTrack.id,
+    { autoplay: true }
+  );
+  await db.deleteTrack(aTracks[2].id);
+  await db.renamePlaylist(fA.id, 'Renamed Book');
+  await db.renameTrack(subTrack.id, 'Renamed Sub Track');
+
+  [allFolders, allTracks, favorites] = await Promise.all([
+    db.listPlaylists(),
+    db.listAllTracks(),
+    db.listFavoriteTracks(),
+  ]);
+  player.syncFromLibrary({ allFolders, allTracks, favorites });
+
+  assert.equal(player.playlist.id, `nested:${fA.id}`, 'nested: prefix must be preserved');
+  assert.equal(player.playlist.name, 'Renamed Book（配下すべて）');
+  assert.equal(player.currentTrack.id, subTrack.id);
+  assert.equal(player.currentTrack.title, 'Renamed Sub Track');
+  assert.equal(
+    player.tracks.some((t) => t.id === aTracks[2].id),
+    false,
+    'Deleted track must be removed from nested queue'
+  );
+  assert.equal(browser.mediaSession.metadata.title, 'Renamed Sub Track');
+
+  // 3. Play __favorites__ queue and delete a non-playing favorite track
+  await db.toggleTrackFavorite(subTrack.id);
+  await db.toggleTrackFavorite(aTracks[1].id);
+  favorites = await db.listFavoriteTracks();
+  await player.loadTrack({ id: '__favorites__', name: 'お気に入り' }, favorites, subTrack.id, {
+    autoplay: true,
+  });
+  await db.deleteTrack(aTracks[1].id);
+
+  [allFolders, allTracks, favorites] = await Promise.all([
+    db.listPlaylists(),
+    db.listAllTracks(),
+    db.listFavoriteTracks(),
+  ]);
+  player.syncFromLibrary({ allFolders, allTracks, favorites });
+
+  assert.equal(player.playlist.id, '__favorites__');
+  assert.equal(player.tracks.length, 1);
+  assert.equal(player.tracks[0].id, subTrack.id);
+});
+
+

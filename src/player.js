@@ -13,7 +13,7 @@
  */
 
 import * as db from './db.js';
-import { clamp, getFileExtension } from './utils.js';
+import { clamp, compareNatural, getFileExtension } from './utils.js';
 
 export class AudioPlayerController extends EventTarget {
   constructor() {
@@ -284,6 +284,133 @@ export class AudioPlayerController extends EventTarget {
         this.stopAndClear();
       }
     }
+    this._updateMediaSessionMetadata();
+    this._emit('state', this.getSnapshot());
+  }
+
+  /**
+   * Synchronize active playback queue (regular folder, nested:<id>, or __favorites__)
+   * against the latest library snapshot after any move, rename, reorder, or deletion
+   * without interrupting active playback when the current track still exists.
+   */
+  syncFromLibrary({ allFolders = [], allTracks = [], favorites = [] } = {}) {
+    if (!this.playlist || !this.currentTrack) return;
+
+    const freshCurrent = allTracks.find((t) => t.id === this.currentTrack.id);
+    if (!freshCurrent) {
+      this.stopAndClear();
+      return;
+    }
+
+    const sortTracks = (list) =>
+      [...list].sort((a, b) => {
+        if (a.order !== b.order) return a.order - b.order;
+        return compareNatural(a.title, b.title);
+      });
+
+    const getDisplayPath = (folderId) => {
+      if (!folderId || folderId === db.ROOT_FOLDER_ID) return 'ライブラリ';
+      const crumbs = db.buildFolderBreadcrumbs(allFolders, folderId);
+      if (crumbs.length === 0) return 'ライブラリ';
+      return crumbs.map((c) => c.name).join(' / ');
+    };
+
+    const makeFolderPlaylist = (folderId) => {
+      const key = !folderId || folderId === db.ROOT_FOLDER_ID ? db.ROOT_FOLDER_ID : folderId;
+      if (key === db.ROOT_FOLDER_ID) {
+        return { id: db.ROOT_FOLDER_ID, name: 'ライブラリ' };
+      }
+      const found = allFolders.find((f) => f.id === key);
+      return found
+        ? { ...found, name: getDisplayPath(found.id) }
+        : { id: key, name: 'ライブラリ' };
+    };
+
+    const preserveCurrentMeta = (track) => ({
+      ...track,
+      duration: this.currentTrack.duration || track.duration,
+      position: this.currentTrack.position ?? track.position,
+    });
+
+    let nextPlaylist = this.playlist;
+    let nextTracks = [];
+
+    if (this.playlist.id === '__favorites__') {
+      nextPlaylist = { id: '__favorites__', name: 'お気に入り' };
+      nextTracks = [...favorites];
+      if (!nextTracks.some((t) => t.id === freshCurrent.id)) {
+        const insertAt = clamp(this.currentIndex, 0, nextTracks.length);
+        nextTracks.splice(insertAt, 0, freshCurrent);
+      }
+    } else if (String(this.playlist.id).startsWith('nested:')) {
+      const baseId = String(this.playlist.id).slice('nested:'.length) || db.ROOT_FOLDER_ID;
+      const baseExists =
+        baseId === db.ROOT_FOLDER_ID || allFolders.some((f) => f.id === baseId);
+
+      if (baseExists) {
+        const byFolder = new Map();
+        for (const t of allTracks) {
+          const k = t.playlistId || db.ROOT_FOLDER_ID;
+          const list = byFolder.get(k) || [];
+          list.push(t);
+          byFolder.set(k, list);
+        }
+        const ordered = [];
+        const visited = new Set();
+        const visit = (fid) => {
+          if (visited.has(fid)) return;
+          visited.add(fid);
+          ordered.push(...sortTracks(byFolder.get(fid) || []));
+          const parentMatch = fid === db.ROOT_FOLDER_ID ? null : fid;
+          const children = allFolders
+            .filter((f) => (f.parentId ?? null) === parentMatch)
+            .sort((a, b) => compareNatural(a.name, b.name));
+          for (const child of children) {
+            visit(child.id);
+          }
+        };
+        visit(baseId);
+
+        if (ordered.some((t) => t.id === freshCurrent.id)) {
+          nextPlaylist = {
+            id: `nested:${baseId}`,
+            name: `${getDisplayPath(baseId)}（配下すべて）`,
+          };
+          nextTracks = ordered;
+        } else {
+          const destKey = freshCurrent.playlistId || db.ROOT_FOLDER_ID;
+          nextPlaylist = makeFolderPlaylist(destKey);
+          nextTracks = sortTracks(
+            allTracks.filter((t) => (t.playlistId || db.ROOT_FOLDER_ID) === destKey)
+          );
+        }
+      } else {
+        const destKey = freshCurrent.playlistId || db.ROOT_FOLDER_ID;
+        nextPlaylist = makeFolderPlaylist(destKey);
+        nextTracks = sortTracks(
+          allTracks.filter((t) => (t.playlistId || db.ROOT_FOLDER_ID) === destKey)
+        );
+      }
+    } else {
+      const destKey = freshCurrent.playlistId || db.ROOT_FOLDER_ID;
+      nextPlaylist = makeFolderPlaylist(destKey);
+      nextTracks = sortTracks(
+        allTracks.filter((t) => (t.playlistId || db.ROOT_FOLDER_ID) === destKey)
+      );
+    }
+
+    const nextIdx = nextTracks.findIndex((t) => t.id === freshCurrent.id);
+    if (nextIdx === -1) {
+      this.stopAndClear();
+      return;
+    }
+
+    this.playlist = nextPlaylist;
+    this.tracks = nextTracks;
+    this.currentIndex = nextIdx;
+    this.currentTrack = preserveCurrentMeta(nextTracks[nextIdx]);
+    this.tracks[nextIdx] = this.currentTrack;
+
     this._updateMediaSessionMetadata();
     this._emit('state', this.getSnapshot());
   }
