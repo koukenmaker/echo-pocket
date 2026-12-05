@@ -244,7 +244,37 @@ function parseByteRange(rangeHeader, totalSize) {
   };
 }
 
+let swUninstalling = false;
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'EP_PREPARE_UNINSTALL') {
+    swUninstalling = true;
+    const pending = swDbPromise;
+    swDbPromise = null;
+    if (pending) {
+      pending.then((db) => db.close()).catch(() => {});
+    }
+    event.ports?.[0]?.postMessage({ ok: true });
+  }
+});
+
+function sanitizeAudioMimeType(raw) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^audio\/[a-z0-9.+-]+$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'audio/mpeg';
+}
+
 async function handleOfflineAudioRequest(request, trackId) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { Allow: 'GET, HEAD' },
+    });
+  }
   try {
     const record = await readAudioRecord(trackId);
     if (!record || !record.blob) {
@@ -253,7 +283,7 @@ async function handleOfflineAudioRequest(request, trackId) {
 
     const blob = record.blob;
     const total = blob.size;
-    const mimeType = record.mimeType || blob.type || 'audio/mpeg';
+    const mimeType = sanitizeAudioMimeType(record.mimeType || blob.type);
     const rangeHeader = request.headers.get('Range');
     const parsed = parseByteRange(rangeHeader, total);
 
@@ -299,6 +329,21 @@ async function handleOfflineAudioRequest(request, trackId) {
   }
 }
 
+async function matchOfflineFallback(request) {
+  const exact = await caches.match(request);
+  if (exact) return exact;
+  const loose = await caches.match(request, { ignoreSearch: true });
+  if (loose) return loose;
+  if (request.mode === 'navigate') {
+    const shell = await caches.match('./index.html');
+    if (shell) return shell;
+  }
+  return new Response('Offline', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) {
@@ -325,16 +370,23 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(networkReq)
       .then((resp) => {
-        if (resp && resp.ok && resp.type === 'basic') {
+        if (resp && resp.status >= 500) {
+          return matchOfflineFallback(event.request).then((fallback) =>
+            fallback.status === 503 ? resp : fallback
+          );
+        }
+        if (!swUninstalling && resp && resp.status === 200 && resp.type === 'basic') {
           const copy = resp.clone();
-          caches.open(APP_CACHE).then((cache) => cache.put(event.request.url, copy));
+          const cacheWrite = caches
+            .open(APP_CACHE)
+            .then((cache) => cache.put(event.request.url, copy))
+            .catch(() => {});
+          if (typeof event.waitUntil === 'function') {
+            event.waitUntil(cacheWrite);
+          }
         }
         return resp;
       })
-      .catch(() =>
-        caches
-          .match(event.request, { ignoreSearch: true })
-          .then((cached) => cached || caches.match('./index.html'))
-      )
+      .catch(() => matchOfflineFallback(event.request))
   );
 });

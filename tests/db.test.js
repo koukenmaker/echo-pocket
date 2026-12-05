@@ -364,4 +364,53 @@ test('Issue #3: createPlaylist falls back on whitespace-only name and rejects no
   await assert.rejects(() => db.createPlaylist('Child', 'missing_parent'), /フォルダが見つかりません/);
 });
 
+test('Issue #9: clearAllDataAndCaches signals SW, unregisters SW before deleting caches, and deletes IndexedDB', async () => {
+  await resetDbForTest();
+  await db.createPlaylist('To Wipe');
+  const order = [];
+
+  globalThis.caches = {
+    keys: async () => ['echo-pocket-shell-v10'],
+    delete: async (k) => {
+      order.push(`cache.delete:${k}`);
+      return true;
+    },
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      serviceWorker: {
+        controller: {
+          postMessage: (msg, ports) => {
+            order.push(`sw.postMessage:${msg.type}`);
+            ports?.[0]?.postMessage?.({ ok: true });
+          },
+        },
+        getRegistrations: async () => [
+          {
+            unregister: async () => {
+              order.push('sw.unregister');
+              return true;
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  await db.clearAllDataAndCaches();
+
+  const swUnregIdx = order.indexOf('sw.unregister');
+  const cacheDelIdx = order.indexOf('cache.delete:echo-pocket-shell-v10');
+  assert.ok(swUnregIdx >= 0 && cacheDelIdx >= 0, `Expected SW unregister and cache delete, got ${order}`);
+  assert.ok(swUnregIdx < cacheDelIdx, `SW must unregister before deleting caches, got ${order}`);
+  assert.equal(
+    fakeIdb.deletedDatabases.includes(db.DB_NAME),
+    true,
+    'clearAllDataAndCaches must delete the IndexedDB database'
+  );
+});
+
+
 
