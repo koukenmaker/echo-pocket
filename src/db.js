@@ -897,6 +897,18 @@ export async function sortPlaylistTracksByName(playlistId) {
   return sorted;
 }
 
+export async function closeDatabase() {
+  const pending = dbPromise;
+  dbPromise = null;
+  if (!pending) return;
+  try {
+    const db = await pending;
+    db?.close?.();
+  } catch {
+    // ignore
+  }
+}
+
 export async function clearAllData() {
   await runTx(['playlists', 'tracks', 'blobs', 'meta'], 'readwrite', (tx) => {
     tx.objectStore('playlists').clear();
@@ -906,12 +918,84 @@ export async function clearAllData() {
   });
 }
 
+async function notifySwPrepareUninstall() {
+  if (
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !navigator.serviceWorker.controller
+  ) {
+    return;
+  }
+  try {
+    const controller = navigator.serviceWorker.controller;
+    if (typeof MessageChannel === 'function') {
+      await new Promise((resolve) => {
+        const channel = new MessageChannel();
+        const finish = () => {
+          clearTimeout(timer);
+          try {
+            channel.port1.close();
+            channel.port2.close();
+          } catch {
+            // ignore
+          }
+          resolve();
+        };
+        const timer = setTimeout(finish, 400);
+        channel.port1.onmessage = finish;
+        try {
+          controller.postMessage({ type: 'EP_PREPARE_UNINSTALL' }, [channel.port2]);
+        } catch {
+          finish();
+        }
+      });
+    } else {
+      controller.postMessage({ type: 'EP_PREPARE_UNINSTALL' });
+    }
+  } catch {
+    // ignore SW messaging errors
+  }
+}
+
+function deleteDatabaseBestEffort() {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.deleteDatabase !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 1500);
+    try {
+      const req = indexedDB.deleteDatabase(DB_NAME);
+      req.onsuccess = done;
+      req.onerror = done;
+      req.onblocked = done;
+    } catch {
+      done();
+    }
+  });
+}
+
 /**
- * Full uninstall cleanup: wipes IndexedDB, clears all Cache Storage entries,
- * and unregisters Service Workers so zero audio or offline cache remains.
+ * Full uninstall cleanup: stops SW caching/DB handle, unregisters Service Workers,
+ * clears all Cache Storage entries, clears stores, and deletes the IndexedDB database.
  */
 export async function clearAllDataAndCaches() {
-  await clearAllData();
+  await notifySwPrepareUninstall();
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    } catch {
+      // ignore SW errors
+    }
+  }
 
   if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
     try {
@@ -922,14 +1006,13 @@ export async function clearAllDataAndCaches() {
     }
   }
 
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-    try {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister()));
-    } catch {
-      // ignore SW errors
-    }
+  try {
+    await clearAllData();
+  } catch {
+    // proceed to close & delete even if clear failed
   }
+  await closeDatabase();
+  await deleteDatabaseBestEffort();
 }
 
 // --- Storage Persistence & Quota ---

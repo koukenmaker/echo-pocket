@@ -2956,15 +2956,47 @@ function bindEvents() {
     ) {
       return;
     }
-    player.stopAndClear();
-    await db.clearAllDataAndCaches();
-    const freshSettings = await db.getSettings();
-    player.applySettings(freshSettings);
-    applyTheme(freshSettings.theme);
-    await refreshLibrary(null);
-    renderPlayerFull();
-    els.uninstallDoneBox.hidden = false;
-    showToast('データとキャッシュをすべて削除しました', 3600);
+    try {
+      activeSwRegistration = null;
+      player.stopAndClear();
+      await db.clearAllDataAndCaches();
+
+      // Reset in-memory UI state directly without immediately reopening IndexedDB
+      state.allFolders = [];
+      state.allTracks = [];
+      state.favorites = [];
+      state.history = [];
+      state.currentFolderId = null;
+      state.childFolders = [];
+      state.directTracks = [];
+      state.searchQuery = '';
+      state.searchOpen = false;
+      els.trackSearchInput.value = '';
+      exitSelectionMode(false);
+      exitReorderMode(false);
+
+      const freshSettings = { ...db.DEFAULT_SETTINGS };
+      player.applySettings(freshSettings);
+      applyTheme(freshSettings.theme);
+
+      els.favCountBadge.hidden = true;
+      els.historyCountBadge.hidden = true;
+      els.statPlaylists.textContent = '0';
+      els.statTracks.textContent = '0';
+      els.statSize.textContent = '0 B';
+
+      renderBreadcrumbs();
+      renderFolderHeader();
+      renderFolderAndTrackLists();
+      renderFavoritesList();
+      renderHistoryList();
+      renderPlayerFull();
+      els.uninstallDoneBox.hidden = false;
+      showToast('データとキャッシュをすべて削除しました', 3600);
+    } catch (err) {
+      console.error('Uninstall cleanup failed:', err);
+      showToast(`削除エラー：${err?.message || 'もう一度お試しください'}`, 4000);
+    }
   });
 
   // Sheet close buttons & backdrop clicks (smooth fade + slide-down close)
@@ -3120,16 +3152,18 @@ function bindEvents() {
 // Service Worker Registration & Startup
 // ============================================================================
 
+let activeSwRegistration = null;
+
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   try {
-    const reg = await navigator.serviceWorker.register('./sw.js', {
+    activeSwRegistration = await navigator.serviceWorker.register('./sw.js', {
       scope: './',
       updateViaCache: 'none',
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        reg.update().catch(() => {});
+      if (document.visibilityState === 'visible' && activeSwRegistration) {
+        activeSwRegistration.update().catch(() => {});
       }
     });
   } catch (err) {

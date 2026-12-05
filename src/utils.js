@@ -82,8 +82,11 @@ export function inferAudioMimeType(filename, fallbackMime = '') {
   if (ext && AUDIO_MIME_BY_EXT[ext]) {
     return AUDIO_MIME_BY_EXT[ext];
   }
-  if (fallbackMime && fallbackMime.toLowerCase().startsWith('audio/')) {
-    return fallbackMime;
+  if (typeof fallbackMime === 'string') {
+    const trimmed = fallbackMime.trim();
+    if (/^audio\/[a-z0-9.+-]+$/i.test(trimmed)) {
+      return trimmed;
+    }
   }
   return 'audio/mpeg';
 }
