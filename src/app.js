@@ -488,6 +488,24 @@ function getParentFolderLabel() {
   return parent?.name || 'ライブラリ';
 }
 
+function seedFolderHistoryChain(folderId) {
+  const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
+  const crumbs = normalized ? db.buildFolderBreadcrumbs(state.allFolders, normalized) : [];
+  const chain = [null, ...crumbs.map((f) => f.id)];
+  try {
+    window.history.replaceState({ epFolder: null, epStack: [null] }, '');
+    for (let i = 1; i < chain.length; i += 1) {
+      window.history.pushState(
+        { epFolder: chain[i], epStack: chain.slice(0, i + 1) },
+        ''
+      );
+    }
+  } catch {
+    // ignore restricted history environments
+  }
+  state.navHistoryStack = chain;
+}
+
 async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = null } = {}) {
   const normalized = !folderId || folderId === db.ROOT_FOLDER_ID ? null : folderId;
   const prevFolderId = state.currentFolderId;
@@ -502,16 +520,18 @@ async function navigateToFolder(folderId, { historyMode = 'push', slideFrom = nu
   await refreshLibrary(normalized);
 
   if (historyMode === 'push' && normalized !== prevFolderId) {
+    const nextStack = [...state.navHistoryStack, normalized];
     try {
-      window.history.pushState({ epFolder: normalized }, '');
-      state.navHistoryStack.push(normalized);
+      window.history.pushState({ epFolder: normalized, epStack: nextStack }, '');
+      state.navHistoryStack = nextStack;
     } catch {
       // ignore restricted history environments
     }
   } else if (historyMode === 'replace') {
+    const nextStack = [normalized];
     try {
-      window.history.replaceState({ epFolder: normalized }, '');
-      state.navHistoryStack = [normalized];
+      window.history.replaceState({ epFolder: normalized, epStack: nextStack }, '');
+      state.navHistoryStack = nextStack;
     } catch {
       // ignore
     }
@@ -552,11 +572,13 @@ function isAnyModalOpen() {
 
 /**
  * Bind iOS-native touch gestures in the Library view:
- * 1. Left-edge right swipe (startX <= 36px) while inside a subfolder -> go up to parent folder
+ * 1. Left-edge right swipe (startX <= 44px, attached to document so x=0..16px outside
+ *    views-container padding is captured too!) while inside a subfolder -> go up to parent folder
  * 2. Normal horizontal swipe (left / right) -> switch smoothly between Folders ⇄ Favorites ⇄ History
+ * 3. Suppress ghost clicks after any horizontal drag so swiping over a track row never opens Player tab
  */
 function bindLibrarySwipes() {
-  const LEFT_EDGE_PX = 36;
+  const LEFT_EDGE_PX = 44;
   let tracking = false;
   let startX = 0;
   let startY = 0;
@@ -566,6 +588,19 @@ function bindLibrarySwipes() {
   let isLeftEdge = false;
   let lock = null; // null | 'horizontal' | 'vertical'
   let activePane = null;
+  let suppressClickUntil = 0;
+
+  // Capture-phase guard: block stray tap/click on track rows immediately after a horizontal swipe
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
 
   const resetVisuals = (immediate = false) => {
     if (activePane) {
@@ -586,15 +621,22 @@ function bindLibrarySwipes() {
     els.swipeBackIndicator.style.opacity = '';
   };
 
-  els.viewLibrary.addEventListener(
+  document.addEventListener(
     'touchstart',
     (e) => {
-      if (e.touches.length !== 1 || isAnyModalOpen() || state.selectionMode) {
+      if (
+        state.activeTab !== 'library' ||
+        e.touches.length !== 1 ||
+        isAnyModalOpen() ||
+        state.selectionMode
+      ) {
         tracking = false;
         return;
       }
       const target = e.target;
-      if (target?.closest?.('input, textarea, select')) {
+      if (
+        target?.closest?.('input, textarea, select, .tab-bar, .mini-player, .app-header, .library-mode-bar')
+      ) {
         tracking = false;
         return;
       }
@@ -613,10 +655,10 @@ function bindLibrarySwipes() {
     { passive: true }
   );
 
-  els.viewLibrary.addEventListener(
+  document.addEventListener(
     'touchmove',
     (e) => {
-      if (!tracking || e.touches.length !== 1) return;
+      if (!tracking || state.activeTab !== 'library' || e.touches.length !== 1) return;
       const touch = e.touches[0];
       lastX = touch.clientX;
       lastY = touch.clientY;
@@ -624,8 +666,8 @@ function bindLibrarySwipes() {
       const dy = lastY - startY;
 
       if (!lock) {
-        if (Math.hypot(dx, dy) < 12) return;
-        if (Math.abs(dx) > Math.abs(dy) * 1.3) {
+        if (Math.hypot(dx, dy) < 10) return;
+        if (Math.abs(dx) > Math.abs(dy) * 1.25) {
           lock = 'horizontal';
         } else {
           lock = 'vertical';
@@ -644,6 +686,7 @@ function bindLibrarySwipes() {
 
       if (isEdgeFolderBack) {
         e.preventDefault();
+        suppressClickUntil = Date.now() + 400;
         const shift = clamp(dx * 0.28, 0, 56);
         if (activePane) {
           activePane.style.transition = 'none';
@@ -663,6 +706,7 @@ function bindLibrarySwipes() {
 
       if (canSwipeLeft || canSwipeRight) {
         e.preventDefault();
+        suppressClickUntil = Date.now() + 400;
         const shift = clamp(dx * 0.3, -64, 64);
         if (activePane) {
           activePane.style.transition = 'none';
@@ -684,7 +728,11 @@ function bindLibrarySwipes() {
     tracking = false;
     lock = null;
 
-    if (canceled || !wasHorizontal) {
+    if (wasHorizontal) {
+      suppressClickUntil = Date.now() + 360;
+    }
+
+    if (canceled || !wasHorizontal || state.activeTab !== 'library') {
       resetVisuals(false);
       return;
     }
@@ -721,8 +769,8 @@ function bindLibrarySwipes() {
     resetVisuals(false);
   };
 
-  els.viewLibrary.addEventListener('touchend', () => finishTouch(false), { passive: true });
-  els.viewLibrary.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
+  document.addEventListener('touchend', () => finishTouch(false), { passive: true });
+  document.addEventListener('touchcancel', () => finishTouch(true), { passive: true });
 }
 
 function exitSelectionMode(rerender = true) {
@@ -806,7 +854,13 @@ function renderBreadcrumbs() {
     label.textContent = node.name;
     btn.appendChild(label);
 
-    btn.addEventListener('click', () => navigateToFolder(node.id, { slideFrom: 'left' }));
+    btn.addEventListener('click', () => {
+      if (idx === ancestors.length - 1) {
+        goToParentFolder();
+      } else {
+        navigateToFolder(node.id, { slideFrom: 'left' });
+      }
+    });
     els.breadcrumbTrail.appendChild(btn);
   });
 }
@@ -1731,7 +1785,11 @@ async function handleSelectedFiles(fileList) {
   }
 
   if (totalAdded > 0) {
-    await refreshLibrary(destinationFolderId);
+    if (destinationFolderId !== state.currentFolderId) {
+      await navigateToFolder(destinationFolderId, { slideFrom: null });
+    } else {
+      await refreshLibrary(destinationFolderId);
+    }
 
     if (!player.currentTrack && firstImportedTrack && firstImportedFolderId) {
       const tracks = await db.listTracksByPlaylist(firstImportedFolderId);
@@ -1778,7 +1836,7 @@ async function importDemoPlaylist() {
       if (!firstTrack) firstTrack = saved;
     }
 
-    await refreshLibrary(folder.id);
+    await navigateToFolder(folder.id, { slideFrom: null });
     const tracks = await db.listTracksByPlaylist(folder.id);
     if (firstTrack) {
       await player.loadTrack(getFolderPlaylistObject(folder.id), tracks, firstTrack.id, {
@@ -2698,15 +2756,20 @@ function bindEvents() {
     }
   });
 
-  // Browser / iOS left-bezel edge swipe back -> step up folder hierarchy
+  // Browser / iOS left-bezel edge swipe back -> step up folder hierarchy and stay in Library
   window.addEventListener('popstate', (e) => {
-    if (state.navHistoryStack.length > 1) {
-      state.navHistoryStack.pop();
-    }
     const targetFolderId =
       e.state && Object.prototype.hasOwnProperty.call(e.state, 'epFolder')
         ? e.state.epFolder
         : null;
+    if (e.state && Array.isArray(e.state.epStack)) {
+      state.navHistoryStack = [...e.state.epStack];
+    } else if (state.navHistoryStack.length > 1) {
+      state.navHistoryStack.pop();
+    }
+    if (state.activeTab !== 'library') {
+      setActiveTab('library');
+    }
     if (state.libraryMode !== 'folders') {
       setLibraryMode('folders', 'left');
     }
@@ -2760,12 +2823,7 @@ async function init() {
       : null;
 
   await refreshLibrary(initialFolderId);
-  try {
-    window.history.replaceState({ epFolder: state.currentFolderId }, '');
-    state.navHistoryStack = [state.currentFolderId];
-  } catch {
-    // ignore
-  }
+  seedFolderHistoryChain(state.currentFolderId);
 
   if (last?.trackId) {
     const savedTrack = await db.getTrack(last.trackId);
