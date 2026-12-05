@@ -1150,15 +1150,35 @@ function exitReorderMode(rerender = true) {
   }
 }
 
+function getVisibleDirectTracks() {
+  const q = state.searchQuery.trim().toLowerCase();
+  return q
+    ? state.directTracks.filter((t) => t.title.toLowerCase().includes(q))
+    : state.directTracks;
+}
+
+function pruneSelectedTracksToVisible() {
+  if (state.selectedTrackIds.size === 0) return;
+  const visibleIds = new Set(getVisibleDirectTracks().map((t) => t.id));
+  for (const id of [...state.selectedTrackIds]) {
+    if (!visibleIds.has(id)) {
+      state.selectedTrackIds.delete(id);
+    }
+  }
+}
+
 function renderSelectionBar() {
   els.selectionBar.hidden = !state.selectionMode;
   if (!state.selectionMode) return;
+  pruneSelectedTracksToVisible();
+  const visibleTracks = getVisibleDirectTracks();
   const count = state.selectedTrackIds.size;
   els.selectionCountLabel.textContent = `${count}曲を選択`;
   const allSelected =
-    state.directTracks.length > 0 &&
-    state.directTracks.every((t) => state.selectedTrackIds.has(t.id));
+    visibleTracks.length > 0 &&
+    visibleTracks.every((t) => state.selectedTrackIds.has(t.id));
   els.btnSelectAllTracks.textContent = allSelected ? 'すべて解除' : 'すべて選択';
+  els.btnSelectAllTracks.disabled = visibleTracks.length === 0;
   els.btnBatchMoveTracks.disabled = count === 0;
   els.btnBatchDeleteTracks.disabled = count === 0;
 }
@@ -1283,9 +1303,7 @@ function renderFolderAndTrackLists() {
   const visibleFolders = q
     ? state.childFolders.filter((f) => f.name.toLowerCase().includes(q))
     : state.childFolders;
-  const visibleTracks = q
-    ? state.directTracks.filter((t) => t.title.toLowerCase().includes(q))
-    : state.directTracks;
+  const visibleTracks = getVisibleDirectTracks();
 
   const isEmptyFolder = state.childFolders.length === 0 && state.directTracks.length === 0;
   els.libraryEmpty.hidden = !isEmptyFolder;
@@ -2852,13 +2870,15 @@ function bindEvents() {
   els.btnExitReorderMode.addEventListener('click', () => exitReorderMode(true));
 
   els.btnSelectAllTracks.addEventListener('click', () => {
+    pruneSelectedTracksToVisible();
+    const visibleTracks = getVisibleDirectTracks();
     const allSelected =
-      state.directTracks.length > 0 &&
-      state.directTracks.every((t) => state.selectedTrackIds.has(t.id));
+      visibleTracks.length > 0 &&
+      visibleTracks.every((t) => state.selectedTrackIds.has(t.id));
     if (allSelected) {
-      state.selectedTrackIds.clear();
+      visibleTracks.forEach((t) => state.selectedTrackIds.delete(t.id));
     } else {
-      state.directTracks.forEach((t) => state.selectedTrackIds.add(t.id));
+      visibleTracks.forEach((t) => state.selectedTrackIds.add(t.id));
     }
     renderSelectionBar();
     renderFolderAndTrackLists();
@@ -2867,7 +2887,8 @@ function bindEvents() {
   els.btnExitSelectMode.addEventListener('click', () => exitSelectionMode(true));
 
   els.btnBatchMoveTracks.addEventListener('click', () => {
-    const ids = state.directTracks
+    pruneSelectedTracksToVisible();
+    const ids = getVisibleDirectTracks()
       .filter((t) => state.selectedTrackIds.has(t.id))
       .map((t) => t.id);
     if (ids.length === 0) return;
@@ -2880,14 +2901,16 @@ function bindEvents() {
 
   els.btnBatchDeleteTracks.addEventListener('click', () => {
     if (state.isDeleting) return;
-    const ids = Array.from(state.selectedTrackIds);
+    pruneSelectedTracksToVisible();
+    const ids = getVisibleDirectTracks()
+      .filter((t) => state.selectedTrackIds.has(t.id))
+      .map((t) => t.id);
     if (ids.length === 0) return;
     if (!window.confirm(`選択した ${ids.length}曲 を端末から削除しますか？`)) return;
     state.isDeleting = true;
     runSafeAction('トラック削除', async () => {
       try {
-        const deletingCurrent =
-          player.currentTrack && state.selectedTrackIds.has(player.currentTrack.id);
+        const deletingCurrent = player.currentTrack && ids.includes(player.currentTrack.id);
         await db.deleteTracks(ids);
         if (deletingCurrent) {
           player.stopAndClear();
@@ -3095,6 +3118,7 @@ function bindEvents() {
   // Search filter (clear text first, or close search box when already empty)
   els.trackSearchInput.addEventListener('input', () => {
     state.searchQuery = els.trackSearchInput.value;
+    if (state.selectionMode) renderSelectionBar();
     renderFolderAndTrackLists();
   });
   els.trackSearchClear.addEventListener('click', () => {
@@ -3102,6 +3126,7 @@ function bindEvents() {
       state.searchQuery = '';
       els.trackSearchInput.value = '';
       els.trackSearchInput.focus();
+      if (state.selectionMode) renderSelectionBar();
       renderFolderAndTrackLists();
     } else {
       state.searchOpen = false;
